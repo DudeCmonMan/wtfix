@@ -3,11 +3,11 @@
 #include "../fix.h"
 
 static const WtTarget targets[] = {
-    {"hrt.prefab.l3d.Spline.copy", 0x0b682ec428800f2cull},
-    {"hrt.prefab.l3d.Spline.save", 0xae83520d523d0c5dull},
-    {"hrt.prefab.l3d.Spline.load", 0x6443e1710f5b7f78ull},                // gives each point to SplinePoint.load
-    {"hrt.prefab.l3d.SplinePoint.load", 0xd670812ffcb2b7f7ull},           // copies a SplinePoint it is given
-    {"hrt.prefab.l3d.$SplinePoint.__constructor__", 0xa9dce3483dac142dull}, // allocates the vectors load copies into
+    {"hrt.prefab.l3d.Spline.copy", 0xa693139073774133ull},
+    {"hrt.prefab.l3d.Spline.save", 0xafb4437fce471d58ull},
+    {"hrt.prefab.l3d.Spline.load", 0x083314c1ed1f24e4ull},                // gives each point to SplinePoint.load
+    {"hrt.prefab.l3d.SplinePoint.load", 0x30a085833911acc8ull},           // copies a SplinePoint it is given
+    {"hrt.prefab.l3d.$SplinePoint.__constructor__", 0x6da8cdae3c9625beull}, // allocates the vectors load copies into
 };
 
 static int fun_type(HlCode *c, int nargs, int arg, int ret) {
@@ -34,8 +34,8 @@ static int apply(HlCode *c, HlEdit *e, const int *fn) {
     int set_type = fun_type(c, 1, tbool, tvoid), ask_type = fun_type(c, 0, -1, tbool);
     HlFun *copy = hl_fun_decode(c, fn[0]), *save = hl_fun_decode(c, fn[1]);
     int ok = copy && save && set_type >= 0 && ask_type >= 0 && tdyn >= 0 && copy->nops == 6 &&
-             wt_expect(c, copy, 0, OCall2, "hrt.prefab.Prefab.copy") && wt_expect(c, copy, 3, OCallMethod, NULL) &&
-             copy->ops[3].a[3] == 3 && copy->ops[3].a[0] == 4 && wt_expect(c, copy, 4, OCallThis, NULL) &&
+             wt_expect(c, copy, 0, OCall2, "hrt.prefab.Prefab.copy") && wt_expect(c, copy, 3, OCall1, "hrt.prefab.l3d.Spline.save") &&
+             copy->ops[3].a[2] == 3 && copy->ops[3].a[0] == 4 && wt_expect(c, copy, 4, OCall2, "hrt.prefab.l3d.Spline.load") &&
              wt_expect(c, copy, 5, ORet, NULL) && c->types[copy->regs[2]].kind == HVOID &&
              wt_expect(c, save, 26, OCall1, "hrt.prefab.l3d.SplinePoint.save") &&
              wt_expect(c, save, 59, OCall1, "hrt.prefab.l3d.SplinePoint.save") && save->ops[26].a[0] == 1 &&

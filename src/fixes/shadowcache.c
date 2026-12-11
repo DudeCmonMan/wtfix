@@ -277,7 +277,7 @@ static int add_fit(HlCode *c, HlEdit *e, const int *fn, const Natives *n, Look *
     int f_radius = fld(l, tblur, "radius", &tx), f_ctx = fld(l, tdsm, "ctx", &tctx), f_frame = fld(l, tctx, "frame", &tx);
     int f_cam = fld(l, tdsm, "lightCamera", &tcam), f_pos = fld(l, tcam, "pos", &tvec);
     int f_target = fld(l, tcam, "target", &tx), f_box = fld(l, tcam, "orthoBounds", &tbox);
-    int f_mcam = fld(l, tcam, "mcam", &tmat);
+    int f_mcam = fld(l, tcam, "mcam", &tmat), f_cullz = fld(l, tdsm, "cullZMin", NULL);
     int f_xyz[3] = {fld(l, tvec, "x", NULL), fld(l, tvec, "y", NULL), fld(l, tvec, "z", NULL)};
     static const char *const box_names[6] = {"xMin", "xMax", "yMin", "yMax", "zMin", "zMax"};
     static const char *const rot_names[9] = {"_11", "_12", "_13", "_21", "_22", "_23", "_31", "_32", "_33"};
@@ -372,6 +372,12 @@ static int add_fit(HlCode *c, HlEdit *e, const int *fn, const Natives *n, Look *
     for (int i = 0; i < 3; i++) get(&s, SHADOW_TARGET + i, A_VEC, f_xyz[i]);
     op(&a, wt_op(OField, 3, A_BOX, A_CAM, f_box));
     for (int i = 0; i < 6; i++) get(&s, SHADOW_BOX + i, A_BOX, f_boxes[i]);
+    // calcShadowBounds measured the casters' near edge (cullZMin, for the cull) in Heaps' fit, not in the held camera.
+    op(&a, wt_op(OInt, 2, A_ID, hl_edit_int(e, SHADOW_ZSHIFT)));
+    op(&a, wt_op(OCall1, 3, A_F, n->f_get, A_ID));
+    op(&a, wt_op(OField, 3, A_ZF, A_THIS, f_cullz));
+    op(&a, wt_op(OAdd, 3, A_ZF, A_ZF, A_F));
+    op(&a, wt_op(OSetField, 3, A_THIS, f_cullz, A_ZF));
     op(&a, wt_op(OCall1, 3, A_VOID, wt_findex(c, fn[F_CAMUPDATE]), A_CAM));
     mark(&a, L_OUT);
     op(&a, wt_op(OEndTrap, 1, 1));
@@ -568,15 +574,15 @@ static int add_split(HlCode *c, HlEdit *e, const int *fn, const Natives *n, Look
     op(&a, wt_op(OInt, 2, B_ID, hl_edit_int(e, SHADOW_KEEP)));
     op(&a, wt_op(OInt, 2, B_N, hl_edit_int(e, 1)));
     op(&a, wt_op(OCall2, 4, B_VOID, n->f_set, B_ID, B_N));
-    mark(&a, L_OUT);
-    op(&a, wt_op(OEndTrap, 1, 1));
-    op(&a, wt_op(ORet, 1, B_VOID));
-    // Not the cache's frame: the list as it was, for the game's draw.
+    jump(&a, wt_op(OJAlways, 1, 0), L_OUT);
+    // Not the cache's frame: the list as it was, for the game's draw (before L_OUT: HL 2.0 jumps back only in loops).
     mark(&a, L_RESTORE);
     jump(&a, wt_op(OJNull, 2, B_SH, 0), L_OUT);
     op(&a, wt_op(OSetField, 3, B_STT, f_next, B_DH));
     op(&a, wt_op(OSetField, 3, B_PASSES, f_current, B_SH));
-    jump(&a, wt_op(OJAlways, 1, 0), L_OUT);
+    mark(&a, L_OUT);
+    op(&a, wt_op(OEndTrap, 1, 1));
+    op(&a, wt_op(ORet, 1, B_VOID));
     catch_block(&a, n, L_CATCH, L_CATCH2, B_ERR, B_ERR2, B_NULL, B_VOID);
     resolve(&a);
     HlFun *f = hl_fun_new(c->functions[fn[F_DRAW]].type, B_NREGS, regs, a.ops, a.n, file, line);
@@ -709,27 +715,30 @@ static int apply(HlCode *c, HlEdit *e, const int *fn) {
         hl_fun_free(draw), hl_fun_free(process);
         return -1;
     }
-    // draw: the map's allocation and format, the cull's last store before it, the camera update before that.
+    // draw: the map's allocation and format; the cull's last store; the light camera's update after calcShadowBounds
+    // and its last one before the allocation, zMin put back.
     int alloc_findex = wt_findex(c, fn[F_ALLOCTARGET]), update_findex = wt_findex(c, fn[F_CAMUPDATE]);
-    int i_alloc = -1, i_cull_end = -1, i_update = -1, g_format = -1, f_lastdisc = hl_type_field(c, draw->regs[1], "lastDisc");
-    for (int i = 0; i < draw->nops; i++)
-        if (is_call_to(&draw->ops[i], alloc_findex)) i_alloc = i_alloc < 0 ? i : -2;
-    if (i_alloc >= 0 && draw->ops[i_alloc].op == OCallN && draw->ops[i_alloc].a[2] == 7) {
+    int i_alloc = -1, i_cull_end = -1, i_bounds = -1, i_update = -1, i_restore = -1, g_format = -1;
+    int f_lastdisc = hl_type_field(c, draw->regs[1], "lastDisc"), f_bounds = hl_type_field(c, tdsm, "calcShadowBounds");
+    for (int i = 0; i < draw->nops; i++) {
+        const HlOp *o = &draw->ops[i];
+        if (is_call_to(o, alloc_findex)) i_alloc = i_alloc < 0 ? i : -2;
+        if (o->op == OSetField && o->a[0] == 1 && o->a[1] == f_lastdisc) i_cull_end = i_cull_end < 0 ? i : -2;
+        if (o->op == OGetThis && o->a[1] == f_bounds) i_bounds = i_bounds < 0 ? i : -2;
+    }
+    for (int i = i_bounds + 1; i_bounds >= 0 && i < draw->nops && i_update < 0; i++)
+        if (is_call_to(&draw->ops[i], update_findex)) i_update = i;
+    for (int i = i_cull_end + 1; i_cull_end >= 0 && i < i_alloc; i++)
+        if (is_call_to(&draw->ops[i], update_findex)) i_restore = i;
+    if (i_alloc >= 0 && draw->ops[i_alloc].op == OCallN && draw->ops[i_alloc].a[2] == 8) {
         int rformat = draw->ops[i_alloc].a[3 + 5];
         for (int i = i_alloc - 1; i >= 0 && g_format < 0; i--)
             if (draw->ops[i].a[0] == rformat && draw->ops[i].op != OSetField) g_format = draw->ops[i].op == OGetGlobal ? draw->ops[i].a[1] : -2;
-        for (int i = i_alloc - 1; i >= 0 && i_cull_end < 0; i--) {
-            const HlOp *o = &draw->ops[i];
-            if (o->op == OSetField && o->a[0] == 1 && o->a[1] == f_lastdisc) i_cull_end = i;
-            else if (hl_is_jump(o->op) || (o->op >= OCall0 && o->op <= OCallClosure)) break;
-        }
-        for (int i = i_cull_end - 1; i >= 0 && i_update < 0; i--)
-            if (is_call_to(&draw->ops[i], update_findex)) i_update = i;
     }
-    int at_split = i_cull_end + 1, at_fit = i_update + 1;
-    if (i_alloc < 0 || g_format < 0 || i_cull_end < 0 || i_update < 0 || targeted(draw, at_split) || at_fit >= at_split) {
-        wt_log("  DirShadowMap.draw: shadow map allocation, cull or camera update not found as expected (%d %d %d %d)",
-               i_alloc, g_format, i_cull_end, i_update);
+    int at_split = i_restore + 1, at_fit = i_update + 1;
+    if (i_alloc < 0 || g_format < 0 || i_cull_end < 0 || i_update < 0 || i_restore < 0 || at_fit > i_cull_end) {
+        wt_log("  DirShadowMap.draw: shadow map allocation, cull or camera updates not found as expected (%d %d %d %d %d)",
+               i_alloc, g_format, i_cull_end, i_update, i_restore);
         hl_fun_free(draw), hl_fun_free(process);
         return -1;
     }
@@ -761,10 +770,14 @@ static int apply(HlCode *c, HlEdit *e, const int *fn) {
         return -1;
     }
 
-    // Later inserts first: each keeps the indices before it.
+    // Later inserts first: each keeps the indices before it. The split runs on every path into its op; mixed mode's
+    // jump past Heaps' fit skips ours too.
     int dv = add_reg(draw, tvoid), di = add_reg(draw, ti32), dz = add_reg(draw, ti32);
     HlOp split_call = wt_op(OCall3, 5, dv, f_split, 0, 1, 2);
-    hl_fun_insert(draw, at_split, &split_call, 1);
+    if (hl_fun_insert_entry(draw, at_split, &split_call, 1)) {
+        hl_fun_free(draw), hl_fun_free(process), hl_fun_free(filter);
+        return -1;
+    }
     HlOp fit_call = wt_op(OCall1, 3, dv, f_fit, 0);
     hl_fun_insert(draw, at_fit, &fit_call, 1);
     // Every draw starts inactive; only the fit makes the battle sun's the cache's.

@@ -106,6 +106,7 @@ uint64_t hl_shape(HlCode *c, int function); // FNV-1a 64 of the canonical text
 // Jump targets are absolute op indices in this form.
 typedef struct {
     int type, nregs, nops, cap;
+    int lname; // v7: the function's local name, string + 1, or 0
     int regs[1024];
     HlOp *ops;
     int *files, *lines;

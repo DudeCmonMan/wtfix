@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
+#include "live.h"
 
 __declspec(dllimport) unsigned char *hl_alloc_bytes(int size);
 __declspec(dllimport) void hl_blocking(bool b);
@@ -128,3 +129,36 @@ static bool dlc_due(void) {
     return true;
 }
 HL_PRIM(dlc_due)
+
+// A late frame restarts the count rather than letting later ones catch up; the timer wakes late, so the last ms spins.
+static void frame_limit(void) {
+    static LARGE_INTEGER freq;
+    static HANDLE timer;
+    static long long next;
+    if (wt_live[LIVE_FPS_LIMITER].value < 0.5) return;
+    int fps = (int)(wt_live[LIVE_FPS_LIMIT].value + 0.5);
+    if (!freq.QuadPart) {
+        QueryPerformanceFrequency(&freq);
+        timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+        if (!timer) wt_log("framelimit: no high resolution timer (%lu), the waits spin", GetLastError());
+    }
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    long long period = freq.QuadPart / fps;
+    if (now.QuadPart >= next) {
+        next = now.QuadPart + period;
+        return;
+    }
+    hl_blocking(true);
+    long long sleep = next - now.QuadPart - freq.QuadPart / 1000;
+    if (sleep > 0) {
+        LARGE_INTEGER due;
+        due.QuadPart = -sleep * 10000000 / freq.QuadPart; // relative, in 100 ns units
+        SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE);
+        WaitForSingleObject(timer, INFINITE);
+    }
+    while (QueryPerformanceCounter(&now), now.QuadPart < next) YieldProcessor();
+    hl_blocking(false);
+    next += period;
+}
+HL_PRIM(frame_limit)

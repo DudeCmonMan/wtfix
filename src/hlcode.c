@@ -167,6 +167,8 @@ static int read_type(Rd *r, HlCode *c, HlType *t) {
             t->constructs[i] = rd_index(r);
             int k = rd_uindex(r);
             for (int j = 0; j < k && !r->err; j++) rd_uindex(r);
+            if (c->version >= 7)
+                for (int j = 0; j < k && !r->err; j++) rd_uindex(r); // parameter names
         }
         break;
     }
@@ -250,11 +252,15 @@ static int read_function(Rd *r, HlCode *c, HlFunction *f, HlOp *scratch) {
     f->ops_at = r->pos;
     for (int i = 0; i < f->nops; i++)
         if (decode_op(r, scratch)) return fail(c, "bad op %d in function %d at 0x%zx", i, f->findex, r->pos);
+    if (c->version >= 7) rd_uindex(r); // local name
     if (c->hasdebug) {
         read_debug(r, f->nops, NULL, NULL);
         if (c->version >= 3) {
             int n = rd_uindex(r);
-            for (int i = 0; i < n && !r->err; i++) rd_uindex(r), rd_index(r);
+            for (int i = 0; i < n && !r->err; i++) {
+                rd_uindex(r), rd_index(r);
+                if (c->version >= 6) rd_index(r); // scope end
+            }
         }
     }
     f->end = r->pos;
@@ -302,23 +308,32 @@ static void resolve_names(HlCode *c, HlOp *op) {
             }
         }
     }
-    for (int i = 0; i < c->nfunctions; i++) {
-        int root = i;
-        while (root >= 0 && c->functions[root].obj < 0) root = c->functions[root].parent;
-        if (root < 0) continue;
-        size_t at = c->functions[i].ops_at;
-        for (int k = 0; k < c->functions[i].nops; k++) {
-            hl_decode_op(c, &at, op);
-            if ((op->op >= OCall0 && op->op <= OCallN) || op->op == OStaticClosure || op->op == OInstanceClosure) {
-                int fi = op->a[1];
-                if (fi < 0 || fi >= c->nfindex || c->by_findex[fi] < 0) continue;
-                HlFunction *g = &c->functions[c->by_findex[fi]];
-                if (g->obj >= 0) continue;
-                g->parent = root;
-                g->ref = c->functions[root].ref++;
+    // HashLink 2.0 repeats the pass until nothing changes, and the first referrer wins.
+    char *scanned = (char *)calloc(c->nfunctions > 0 ? c->nfunctions : 1, 1);
+    for (int attached = 1; attached;) {
+        attached = 0;
+        for (int i = 0; i < c->nfunctions; i++) {
+            if (scanned[i]) continue;
+            int root = i;
+            while (root >= 0 && c->functions[root].obj < 0) root = c->functions[root].parent;
+            if (root < 0) continue;
+            scanned[i] = 1;
+            size_t at = c->functions[i].ops_at;
+            for (int k = 0; k < c->functions[i].nops; k++) {
+                hl_decode_op(c, &at, op);
+                if ((op->op >= OCall0 && op->op <= OCallN) || op->op == OStaticClosure || op->op == OInstanceClosure) {
+                    int fi = op->a[1];
+                    if (fi < 0 || fi >= c->nfindex || c->by_findex[fi] < 0) continue;
+                    HlFunction *g = &c->functions[c->by_findex[fi]];
+                    if (g->obj >= 0 || g->parent >= 0) continue;
+                    g->parent = root;
+                    g->ref = c->functions[root].ref++;
+                    attached = 1;
+                }
             }
         }
     }
+    free(scanned);
 }
 
 int hl_read(HlCode *c, const unsigned char *data, size_t size) {
@@ -329,7 +344,12 @@ int hl_read(HlCode *c, const unsigned char *data, size_t size) {
     if (size < 4 || memcmp(data, "HLB", 3)) return fail(c, "not HashLink bytecode");
     r.pos = 3;
     c->version = rbyte(&r);
-    if (c->version < 4 || c->version > 5) return fail(c, "unsupported bytecode version %d", c->version);
+    if (c->version < 4 || c->version > 7) return fail(c, "unsupported bytecode version %d", c->version);
+    if (c->version >= 7) {
+        int file_size = ri32(&r);
+        r.pos += 16; // build id
+        if ((size_t)file_size != size) return fail(c, "header says %d bytes, file has %zu", file_size, size);
+    }
     c->flags = rd_uindex(&r);
     c->hasdebug = c->flags & 1;
     c->nints = rd_uindex(&r);
@@ -351,7 +371,7 @@ int hl_read(HlCode *c, const unsigned char *data, size_t size) {
     if (r.pos > size) return fail(c, "truncated constants");
     if (read_strings(&r, c, c->nstrings, &c->strings, &c->at[HL_AT_STRING_DATA], &c->at[HL_AT_STRING_LENS])) return -1;
     c->at[HL_AT_STRINGS_END] = r.pos;
-    if (c->nbytes) {
+    if (c->version >= 5) {
         int n = ri32(&r);
         r.pos += n;
         for (int i = 0; i < c->nbytes; i++) rd_uindex(&r);
@@ -631,7 +651,28 @@ static void global_text(Sb *b, HlCode *c, int g) {
     }
 }
 
-static void op_text(Sb *b, HlCode *c, const HlOp *o) {
+// A field or method by name, not by index, which moves when a class gains a member.
+static void member_text(Sb *b, const HlCode *c, int type, int fid, int method) {
+    const HlType *t = &c->types[type];
+    int name = -1, ftype;
+    if ((t->kind == HOBJ || t->kind == HSTRUCT) && method) {
+        for (int ti = type; ti >= 0 && name < 0; ti = c->types[ti].super)
+            for (int j = 0; j < c->types[ti].nproto && name < 0; j++)
+                if (c->types[ti].proto[3 * j + 2] == fid) name = c->types[ti].proto[3 * j];
+    } else if (t->kind == HOBJ || t->kind == HSTRUCT) {
+        if (field_at(c, type, fid, &name, &ftype)) name = -1;
+    } else if (t->kind == HVIRTUAL && fid < t->nfields) {
+        name = t->fields[2 * fid];
+    }
+    if (name < 0) {
+        sb_fmt(b, " #%d", fid);
+        return;
+    }
+    sb_str(b, " .");
+    sb_hlstr(b, c, name);
+}
+
+static void op_text(Sb *b, HlCode *c, const int *regs, const HlOp *o) {
     const int *a = o->a;
     sb_str(b, OP_NAMES[o->op]);
 #define NUM(x) sb_fmt(b, " %d", (x))
@@ -699,6 +740,37 @@ static void op_text(Sb *b, HlCode *c, const HlOp *o) {
         sb_str(b, " t");
         sb_str(b, hl_type_name(c, a[1]));
         break;
+    case OField:
+        NUM(a[0]), NUM(a[1]);
+        member_text(b, c, regs[a[1]], a[2], 0);
+        break;
+    case OSetField:
+        NUM(a[0]);
+        member_text(b, c, regs[a[0]], a[1], 0);
+        NUM(a[2]);
+        break;
+    case OGetThis:
+        NUM(a[0]);
+        member_text(b, c, regs[0], a[1], 0);
+        break;
+    case OSetThis:
+        member_text(b, c, regs[0], a[0], 0);
+        NUM(a[1]);
+        break;
+    case OVirtualClosure:
+        NUM(a[0]), NUM(a[1]);
+        member_text(b, c, regs[a[1]], a[2], 1);
+        break;
+    case OCallMethod:
+    case OCallThis:
+        NUM(a[0]);
+        member_text(b, c, regs[o->op == OCallThis ? 0 : a[3]], a[1], 1);
+        for (int i = 2; i < o->n; i++) NUM(a[i]);
+        break;
+    case OCatch:
+        sb_str(b, " ");
+        global_text(b, c, a[0]);
+        break;
     default:
         for (int i = 0; i < o->n; i++) NUM(a[i]);
     }
@@ -718,7 +790,7 @@ uint64_t hl_shape(HlCode *c, int function) {
     size_t at = f->ops_at;
     for (int i = 0; i < f->nops; i++) {
         hl_decode_op(c, &at, op);
-        op_text(&b, c, op);
+        op_text(&b, c, f->regs, op);
     }
     free(op);
     uint64_t h = 0xCBF29CE484222325ull;
@@ -787,9 +859,10 @@ HlFun *hl_fun_decode(HlCode *c, int function) {
     f->nops = src->nops;
     Rd r = {c->data, src->ops_at, c->size, 0};
     for (int i = 0; i < src->nops; i++) {
-        if (decode_op(&r, &f->ops[i]) || f->ops[i].op == OCatch) return hl_fun_free(f), NULL;
+        if (decode_op(&r, &f->ops[i])) return hl_fun_free(f), NULL;
         each_target(&f->ops[i], to_absolute, &i);
     }
+    if (c->version >= 7) f->lname = rd_uindex(&r);
     if (c->hasdebug) {
         read_debug(&r, src->nops, f->files, f->lines);
     } else {
@@ -974,6 +1047,7 @@ static int encode_function(const HlCode *c, int findex, const HlFun *src, Buf *b
             for (int k = 0; k < o->a[2]; k++) put_index(b, o->a[3 + k]);
         }
     }
+    if (c->version >= 7) put_index(b, f->lname);
     if (c->hasdebug) {
         int file = -1;
         for (int i = 0; i < f->nops; i++) {
@@ -1123,6 +1197,10 @@ unsigned char *hl_edit_write(HlEdit *e, size_t *size) {
     Buf b = {0};
     put(&b, "HLB", 3);
     put_byte(&b, c->version);
+    if (c->version >= 7) {
+        put_i32(&b, 0); // the file's size, set once it is written: the VM refuses any other
+        put(&b, d + 8, 16);
+    }
     put_index(&b, c->flags);
     put_index(&b, c->nints + e->nnew_ints);
     put_index(&b, c->nfloats + e->nnew_floats);
@@ -1159,6 +1237,10 @@ unsigned char *hl_edit_write(HlEdit *e, size_t *size) {
     for (int k = 0; k < e->nrecords; k++)
         if (e->records[k].function < 0) put(&b, e->records[k].record.p, e->records[k].record.len);
     put(&b, d + c->at[HL_AT_CONSTANTS], c->size - c->at[HL_AT_CONSTANTS]);
+    if (c->version >= 7) {
+        int total = (int)b.len;
+        memcpy(b.p + 4, &total, 4);
+    }
     *size = b.len;
     return b.p;
 }

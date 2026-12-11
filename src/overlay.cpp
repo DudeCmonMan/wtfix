@@ -59,13 +59,12 @@ static bool readable(const void *p, size_t n) {
     return (const char *)p + n <= (const char *)m.BaseAddress + m.RegionSize;
 }
 
-// Checks the driver layout guess: a COM object's vtable lies in its module's image.
-static bool object_of(const void *obj, const wchar_t *module) {
-    const unsigned char *base = (const unsigned char *)GetModuleHandleW(module);
-    if (!base || !readable(obj, sizeof(void *))) return false;
-    const IMAGE_NT_HEADERS *nt = (const IMAGE_NT_HEADERS *)(base + ((const IMAGE_DOS_HEADER *)base)->e_lfanew);
-    const unsigned char *vt = *(const unsigned char *const *)obj;
-    return vt >= base && vt < base + nt->OptionalHeader.SizeOfImage;
+// Layout check by the swap chain's device: vtables may be ReShade's wrappers, the context deferdraw's proxy.
+static bool belong_together(const DxDriver *d) {
+    ID3D11Device *chain_device = NULL;
+    if (FAILED(d->swapchain->GetDevice(__uuidof(ID3D11Device), (void **)&chain_device))) return false;
+    chain_device->Release();
+    return chain_device == d->device;
 }
 
 // The context is the device's own, asked for: its vtable is made at run time, outside any module to check it against.
@@ -157,6 +156,23 @@ static void scale_row(void) {
     if (ImGui::IsItemDeactivatedAfterEdit()) wt_live_change(LIVE_PANEL_SCALE, v);
 }
 
+// The number applies when the box is left: typing passes through values under the minimum.
+static void fps_row(void) {
+    static int fps;
+    static bool held;
+    if (!held) fps = (int)(wt_live[LIVE_FPS_LIMIT].value + 0.5);
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted(wt_live[LIVE_FPS_LIMITER].label);
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(70 * ui_scale);
+    ImGui::InputInt("fps", &fps, 0, 0);
+    held = ImGui::IsItemActive();
+    if (ImGui::IsItemDeactivatedAfterEdit()) wt_live_change(LIVE_FPS_LIMIT, fps);
+    ImGui::SameLine();
+    bool on = wt_live[LIVE_FPS_LIMITER].value >= 0.5;
+    if (ImGui::Checkbox("enabled", &on)) wt_live_change(LIVE_FPS_LIMITER, on ? 1 : 0);
+}
+
 static bool section(const char *name) { return ImGui::CollapsingHeader(name, ImGuiTreeNodeFlags_DefaultOpen); }
 
 static void panel(void) {
@@ -194,6 +210,7 @@ static void panel(void) {
         char defer_stats[160];
         wt_defer_stats(defer_stats, sizeof defer_stats);
         ImGui::TextDisabled("Draw threads: %s", defer_stats);
+        fps_row();
     }
     if (section("Upscaling")) {
         row(LIVE_DLSS);
@@ -256,7 +273,7 @@ static void draw(IDXGISwapChain *chain) {
 static void overlay_frame(const HlDynamic *boxed) {
     if (failed) return;
     const DxDriver *d = boxed && readable(boxed, sizeof *boxed) ? boxed->ptr : NULL;
-    if (!readable(d, sizeof *d) || !object_of(d->device, L"d3d11.dll") || !object_of(d->swapchain, L"dxgi.dll")) {
+    if (!readable(d, sizeof *d) || !belong_together(d)) {
         wt_log("overlay: OFF, the game's DirectX driver is not laid out as expected");
         failed = true;
         return;

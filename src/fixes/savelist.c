@@ -3,10 +3,10 @@
 #include "../fix.h"
 
 static const WtTarget targets[] = {
-    {"ui.win.$LoadGame.~loadGames.3", 0x43a821c723ed865cull}, // the list's per-file loop
-    {"mpman.$Storage.read", 0x2bbb1c5d5f161a9cull},
+    {"ui.win.$LoadGame.~loadGames.0", 0x58b42d4475bd93b7ull}, // the list's per-file loop
+    {"mpman.$Storage.read", 0x0a382507acc8d6a8ull},
     {"sys.io.$File.getBytes", 0xfb45cddce182f8d3ull},
-    {"st.$GameState.readSave", 0x0e9360645c1c4322ull},
+    {"st.$GameState.readSave", 0x9f7ae55a03cecad6ull},
 };
 
 static int fail(HlFun *a, HlFun *b, HlFun *c, HlFun *d) {
@@ -50,14 +50,14 @@ static int apply(HlCode *c, HlEdit *e, const int *fn) {
     if (hl_fun_insert_entry(save, 99, early, 6)) return fail(list, read, bytes, save);
     int head_save = hl_edit_add(e, save);
 
-    // Ops 32/47 read and parse each file; 151/154 do it again to report a failure other than "Not a save". Both use
+    // Ops 33/48 read and parse each file; 151/154 do it again to report a failure other than "Not a save". Both use
     // the header-only copies, which reject the same files again.
-    if (!wt_expect(c, list, 32, OCall2, "mpman.$Storage.read") || !wt_expect(c, list, 47, OCall1, "st.$GameState.readSave") ||
+    if (!wt_expect(c, list, 33, OCall2, "mpman.$Storage.read") || !wt_expect(c, list, 48, OCall1, "st.$GameState.readSave") ||
         !wt_expect(c, list, 151, OCall2, "mpman.$Storage.read") || !wt_expect(c, list, 154, OCall1, "st.$GameState.readSave") ||
         head_bytes < 0 || head_read < 0 || head_save < 0)
         return fail(list, read, bytes, save);
-    list->ops[32].a[1] = list->ops[151].a[1] = head_read;
-    list->ops[47].a[1] = list->ops[154].a[1] = head_save;
+    list->ops[33].a[1] = list->ops[151].a[1] = head_read;
+    list->ops[48].a[1] = list->ops[154].a[1] = head_save;
     int r = hl_edit_replace(e, fn[0], list);
     fail(list, read, bytes, save);
     return r;

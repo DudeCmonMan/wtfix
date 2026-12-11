@@ -62,7 +62,7 @@ static LARGE_INTEGER owner_seen;
 static int engine_w, engine_h, render_w, render_h, frame_mode = -1, misses, bias_key;
 static int sized_mode = -1, sized_w, sized_h, sized_rw, sized_rh, fallbacks, fallback_mode = -1;
 static struct {
-    bool pending;
+    bool pending, taken;
     WtDlssUp up;
 } upscaled;
 
@@ -393,14 +393,15 @@ void wt_dlss_startup(ID3D11Device *game_device, IDXGISwapChain *swapchain) {
 }
 
 static bool evaluate(void) {
-    ID3D11Resource *color = resource(DLSS_COLOR), *output = resource(DLSS_OUTPUT), *depth = resource(DLSS_DEPTH);
+    // The frame's target is the colour and, after DLAA, the output: DLSS writes its own texture, copied back.
+    ID3D11Resource *color = resource(DLSS_COLOR), *depth = resource(DLSS_DEPTH);
     ID3D11Resource *velocity = resource(DLSS_VELOCITY), *scene_ds = resource(DLSS_SCENE_DS);
     const void *renderer = slot[DLSS_RENDERER];
-    if (!color || !output || !depth || !slot[DLSS_CUR_INV_VP] || !slot[DLSS_PREV_VP] || !renderer) {
+    if (!color || !depth || !slot[DLSS_CUR_INV_VP] || !slot[DLSS_PREV_VP] || !renderer) {
         static bool said;
         if (!said)
-            wt_log("dlss: the TAA's inputs are incomplete (colour %d, output %d, depth %d, matrices %d %d, renderer %d)",
-                   !!color, !!output, !!depth, !!slot[DLSS_CUR_INV_VP], !!slot[DLSS_PREV_VP], !!renderer);
+            wt_log("dlss: the TAA's inputs are incomplete (colour %d, depth %d, matrices %d %d, renderer %d)", !!color,
+                   !!depth, !!slot[DLSS_CUR_INV_VP], !!slot[DLSS_PREV_VP], !!renderer);
         said = true;
         return false;
     }
@@ -410,19 +411,18 @@ static bool evaluate(void) {
         if (owner && misses < 3 && seconds_since(owner_seen) < 0.5) return false;
         owner = renderer, misses = 0, frame_mode = -1;
     }
-    int w, h, f, ow, oh, of;
+    int w, h, f;
     texture_size(color, &w, &h, &f);
-    texture_size(output, &ow, &oh, &of);
     // A frame not sized for the mode (the first of a scene, the TAA's history being remade) keeps the game's TAA.
     bool upscale = frame_mode > 0;
-    if (frame_mode < 0 || (upscale ? w != render_w || h != render_h || !scene_ds : w != ow || h != oh)) {
+    if (frame_mode < 0 || (upscale && (w != render_w || h != render_h || !scene_ds))) {
         static int said;
         if (frame_mode >= 0 && said++ < 5)
-            wt_log("dlss: skipped a frame: the scene is %dx%d, sized for %dx%d (%s), output %dx%d", w, h, render_w,
-                   render_h, mode_name(frame_mode), ow, oh);
+            wt_log("dlss: skipped a frame: the scene is %dx%d, sized for %dx%d (%s)", w, h, render_w, render_h,
+                   mode_name(frame_mode));
         return false;
     }
-    if (upscale) ow = engine_w, oh = engine_h, of = f;
+    int ow = upscale ? engine_w : w, oh = upscale ? engine_h : h, of = f;
     int quality = upscale ? qualities[frame_mode] : WTDLSS_DLAA;
     bool reset = false;
     if (w != feature_w || h != feature_h || ow != feature_out_w || oh != feature_out_h || quality != feature_quality) {
@@ -480,7 +480,7 @@ static bool evaluate(void) {
     failures = 0, misses = 0, evaluated = true;
     if (upscale) fallbacks = 0;
     if (!upscale) {
-        ID3D11DeviceContext_CopyResource(context, output, (ID3D11Resource *)out_tex);
+        ID3D11DeviceContext_CopyResource(context, color, (ID3D11Resource *)out_tex);
         return true;
     }
     upscaled.pending = true;
@@ -534,17 +534,21 @@ static bool dlss_frame(const void *renderer, int packed) {
 
 static int dlss_render_size(const void *renderer) { return renderer == owner ? render_w << 16 | render_h : 0; }
 static int dlss_bias_key(const void *renderer) { return renderer == owner ? bias_key : 0; }
-static bool dlss_upscaled(void) { return upscaled.pending; }
+static bool dlss_upscaled(void) {
+    upscaled.taken = upscaled.pending;
+    upscaled.pending = false;
+    return upscaled.taken;
+}
 
 // False leaves the frame on the scene-size textures and turns DLSS off.
 static bool dlss_upscale(void) {
     ID3D11Resource *color = resource(DLSS_UP_COLOR);
     WtDlssUp up = upscaled.up;
     up.out_depth = resource(DLSS_UP_DEPTH), up.out_depth_stencil = resource(DLSS_UP_DS);
-    bool pending = upscaled.pending;
-    upscaled.pending = false;
+    bool taken = upscaled.taken;
+    upscaled.taken = false;
     memset(slot, 0, sizeof slot);
-    if (!pending) return false;
+    if (!taken) return false;
     char why[256] = "the output textures are missing";
     int w = 0, h = 0, f = 0;
     if (color) texture_size(color, &w, &h, &f);

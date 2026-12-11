@@ -6,7 +6,7 @@
 #include <string.h>
 
 static const WtTarget targets[] = {
-    {"hrt.prefab.fx.LookAtObject.syncRec", 0x801b8d497d131674ull},
+    {"hrt.prefab.fx.LookAtObject.syncRec", 0xbf13daa27a55bad3ull},
     {"h3d.scene.Object.getScene", 0}, // called as is: (Object)->Scene
 };
 

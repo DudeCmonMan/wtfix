@@ -11,21 +11,22 @@
 #include <string.h>
 
 static const WtTarget targets[] = {
-    {"gfx.SubSkin.syncJoints", 0xe2945e7c5ad7fef0ull},
-    {"h3d.scene.Skin.syncJoints", 0x3c630434b3a550d3ull},
-    {"gfx.WeightedSubSkin.syncJoints", 0x7e759ff67a078301ull},
+    {"gfx.SubSkin.syncJoints", 0x27abf78605c93d71ull},
+    {"h3d.scene.Skin.syncJoints", 0x3825279102172e1eull},
+    {"gfx.WeightedSubSkin.syncJoints", 0x6539f57fe999b7fbull},
 };
 
 // What the C also stands in for, per joint; a build that changed any of them keeps the game's loops.
 static const WtTarget kernel_calls[] = {
-    {"h3d.scene.JointData.sync", 0xd1cee302cd288ebaull},
-    {"h3d.MatrixImpl.multiply", 0x903bdddee235dac3ull},
-    {"h3d.MatrixImpl.load", 0x903785446fa5f841ull},
+    {"h3d.scene.JointData.sync", 0xb7b48474ebe7be12ull},
+    {"h3d.MatrixImpl.multiply", 0x137e9b1f0038ef17ull},
+    {"h3d.MatrixImpl.load", 0x0f9ec6e0db8db0dfull},
 };
 
 #define COMPUTE 10   // each function's first op past "if (nothing to do) return"
-#define SKIN_LOOP 27 // Skin.syncJoints: the joint loop, past the accumulator
-#define SKIN_END 57  // Skin.syncJoints: "jointsUpdated = false; buffersDirty = true; jointsFrame = ..."
+#define SKIN_LOOP 102 // Skin.syncJoints: the joint loop, past the accumulator and the dynamic joints' scene shift
+#define SKIN_END 132  // Skin.syncJoints: "jointsUpdated = false; buffersDirty = true; jointsFrame = ..."
+#define SKIN_CLASS 22 // Skin.syncJoints: "global h3d.scene.Skin", whose TMP_MAT the joints in C take
 #define SUB_END 590  // the same in gfx.SubSkin.syncJoints
 
 WtSkinLayout wt_skin_layout;
@@ -33,7 +34,7 @@ WtSkinLayout wt_skin_layout;
 const int wt_skin_role[WT_SKIN_FIELDS] = {
     ROLE_SKIN,  ROLE_SKIN,  ROLE_SKIN,  ROLE_SKIN,  ROLE_SKIN,  ROLE_SUBSKIN, ROLE_ANIM, ROLE_ARRAY,
     ROLE_ARRAY, ROLE_JOINT, ROLE_JOINT, ROLE_JOINT, ROLE_JOINT, ROLE_JOINT,   ROLE_JOINT, ROLE_JOINT,
-    ROLE_JOINTDATA, ROLE_JOINTDATA, ROLE_JOINTDATA, ROLE_JOINTDATA, ROLE_JOINTDATA, ROLE_MATRIX,
+    ROLE_JOINTDATA, ROLE_JOINTDATA, ROLE_JOINTDATA, ROLE_MATRIX,
 };
 
 static const struct {
@@ -58,8 +59,6 @@ static const struct {
     {"h3d.scene.JointData", "currentRelPos", "h3d.MatrixImpl"},
     {"h3d.scene.JointData", "currentAbsPos", "h3d.MatrixImpl"},
     {"h3d.scene.JointData", "additivePose", "h3d.MatrixImpl"},
-    {"h3d.scene.JointData", "targetMat", "h3d.MatrixImpl"},
-    {"h3d.scene.JointData", "originMat", "h3d.MatrixImpl"},
     {"h3d.MatrixImpl", "_11", "f64"},
 };
 
@@ -196,9 +195,9 @@ static int insert_parts(HlFun *f, HlOp *const *parts, const int *sizes, int npar
 // At Skin.syncJoints' joint loop: "if (skin_type(JointData) && skin_joints(this, Skin.TMP_MAT)) goto end".
 static int insert_skin_call(HlCode *c, HlFun *f, const Kernel *k) {
     if (!wt_expect(c, f, SKIN_LOOP, OInt, NULL) || !wt_expect(c, f, SKIN_END, OBool, NULL) ||
-        !wt_expect(c, f, SKIN_END - 1, OJAlways, NULL) || !wt_expect(c, f, 17, OGetGlobal, NULL) ||
-        f->regs[f->ops[17].a[0]] != k->tclass || f->ops[SKIN_END].a[1] != 0 || f->ops[SKIN_END - 1].a[0] <= SKIN_LOOP) {
-        wt_log("  h3d.scene.Skin.syncJoints: ops 17, %d or %d are not the ones expected", SKIN_LOOP, SKIN_END);
+        !wt_expect(c, f, SKIN_END - 1, OJAlways, NULL) || !wt_expect(c, f, SKIN_CLASS, OGetGlobal, NULL) ||
+        f->regs[f->ops[SKIN_CLASS].a[0]] != k->tclass || f->ops[SKIN_END].a[1] != 0 || f->ops[SKIN_END - 1].a[0] <= SKIN_LOOP) {
+        wt_log("  h3d.scene.Skin.syncJoints: ops %d, %d or %d are not the ones expected", SKIN_CLASS, SKIN_LOOP, SKIN_END);
         return -1;
     }
     int entering[4], n = 0;
@@ -218,7 +217,7 @@ static int insert_skin_call(HlCode *c, HlFun *f, const Kernel *k) {
         wt_op(OMov, 2, rd1, rtype),
         wt_op(OCall1, 3, rok, k->f_type, rd1),
         wt_op(OJFalse, 2, rok, SKIN_LOOP),
-        wt_op(OGetGlobal, 2, rclass, f->ops[17].a[1]),
+        wt_op(OGetGlobal, 2, rclass, f->ops[SKIN_CLASS].a[1]),
         wt_op(OField, 3, rtmp, rclass, k->tmp_field),
         wt_op(OMov, 2, rd1, 0),
         wt_op(OMov, 2, rd2, rtmp),

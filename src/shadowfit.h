@@ -11,6 +11,7 @@ enum {
     SHADOW_ROT = 12,    // mcam _11 _12 _13 _21 _22 _23 _31 _32 _33
     SHADOW_COUNT = 21,
     SHADOW_SIG = 22,
+    SHADOW_ZSHIFT = 23,
     SHADOW_SLOTS = 24
 };
 
@@ -81,6 +82,11 @@ static inline int shadow_fit_decide(ShadowFit *s, const ShadowCam *in, const dou
     s->held = *out;
     s->valid = true;
     return 2;
+}
+
+// What turns a depth in fit's light view into the same point's depth in held's (the rotation as in shadow_fit_decide).
+static inline double shadow_zshift(const ShadowCam *fit, const ShadowCam *held, const double rot[9]) {
+    return (fit->pos[0] - held->pos[0]) * rot[2] + (fit->pos[1] - held->pos[1]) * rot[5] + (fit->pos[2] - held->pos[2]) * rot[8];
 }
 
 typedef struct {

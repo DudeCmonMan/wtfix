@@ -27,6 +27,8 @@ WtLive wt_live[LIVE_COUNT] = {
     {"Armour joints once a frame", "perf", "subskin_once", "%.0f", 1, 0, 1, 0, 1, true, false},
     {"Skin joints computed in C", "perf", "skin_joints_c", "%.0f", 1, 0, 1, 0, 1, true, false},
     {"Draw threads", "perf", "draw_threads", "%.0f", 3, 0, 3, 0, 7, false, false},
+    {"FPS limiter", "perf", "fps_limiter", "%.0f", 0, 0, 0, 0, 1, true, false},
+    {"FPS limit", "perf", "fps_limit", "%.0f", 144, 144, 144, 60, 1000, false, false}, // from 60: a low cap is hard to undo
     {"Upscaling", "upscaler", "enable", "%.0f", 1, 0, 1, 0, 1, true, false},
     {"Upscaler", "upscaler", "upscaler", "%.0f", 0, 0, 0, 0, 1, false, false},
     {"Mode", "upscaler", "mode", "%.0f", 1, 0, 1, 0, 4, false, false},
@@ -49,6 +51,7 @@ static LONG takers_of(int id) {
     if (id == LIVE_SUBSKIN_ONCE) return 0;
     if (id == LIVE_SKIN_C) return 0;
     if (id == LIVE_DRAW_THREADS) return 0;
+    if (id == LIVE_FPS_LIMITER || id == LIVE_FPS_LIMIT) return 0;
     if (id == LIVE_DLSS_MODE || id == LIVE_DLSS_MIP_BIAS || id == LIVE_FSR_SHARPNESS) return 0;
     if (id == LIVE_PANEL_SCALE) return 0;
     // The game's Sharpen follows the upscaler.
@@ -69,7 +72,7 @@ void wt_live_load(const wchar_t *ini) {
         if (s->set && clamp(s, v) != v) wt_log("live: [%s] %s=%g is outside %g-%g", s->section, s->key, v, s->low, s->high);
         s->value = s->set ? clamp(s, v) : s->fallback;
     }
-    char line[512];
+    char line[1024];
     int at = snprintf(line, sizeof line, "live:");
     for (int i = 0; i < LIVE_COUNT && at < (int)sizeof line; i++) {
         const WtLive *s = &wt_live[i];

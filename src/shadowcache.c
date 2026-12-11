@@ -241,6 +241,7 @@ static int shadow_fit(void) {
         return 0;
     }
     if (r == 2) refit = true, refits++;
+    slot[SHADOW_ZSHIFT] = r == 1 ? shadow_zshift(&in, &out, slot + SHADOW_ROT) : 0;
     memcpy(slot + SHADOW_POS, out.pos, sizeof out.pos);
     memcpy(slot + SHADOW_TARGET, out.target, sizeof out.target);
     memcpy(slot + SHADOW_BOX, out.box, sizeof out.box);

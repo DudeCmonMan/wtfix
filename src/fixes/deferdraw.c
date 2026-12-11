@@ -10,12 +10,13 @@
 const char *const wt_defer_classes[C_COUNT] = {
     "h3d.pass.Output", "h3d.scene.RenderContext", "h3d.Engine", "h3d.impl.DirectXDriver", "h3d.impl.PipelineState",
     "hxsl.Globals", "haxe.ds.IntMap", "h3d.shader.Buffers", "h3d.shader.ShaderBuffers", "hl.types.ArrayBytes_Int",
-    "hl.types.ArrayBytes_hl_F32", "hl.types.ArrayObj", "dx.ResourceBox"};
+    "hl.types.ArrayBytes_hl_F32", "hl.types.ArrayObj", "dx.ResourceBox", "h3d.col.Sphere"};
 WtOwned wt_defer_owned[] = {
     {C_OUTPUT, "ctx", COPY_OBJ, C_CONTEXT, -1},
     {C_CONTEXT, "engine", COPY_OBJ, C_ENGINE, -1},
     {C_CONTEXT, "globals", COPY_OBJ, C_GLOBALS, -1},
     {C_CONTEXT, "shaderBuffers", COPY_OBJ, C_BUFFERS, -1},
+    {C_CONTEXT, "visibilitySphere", COPY_OBJ, C_SPHERE, -1}, // texture streaming's visibility test writes it
     {C_ENGINE, "driver", COPY_OBJ, C_DRIVER, -1},
     {C_DRIVER, "viewport", COPY_BYTES, 0, -1},
     {C_DRIVER, "rects", COPY_BYTES, 0, -1},
@@ -162,6 +163,13 @@ static int calls(HlCode *c, const HlOp *o, const char *name) {
     return !strcmp(buf, name) || (name[strlen(name) - 1] == '*' && !strncmp(buf, name, strlen(name) - 1));
 }
 
+// dx.$Driver.create itself makes the device (DirectXDriver.reset, main thread), not a cache entry.
+static int fills_cache(HlCode *c, const HlOp *o) {
+    return calls(c, o, "directx@create_*") || (calls(c, o, "dx.$Driver.create*") && !calls(c, o, "dx.$Driver.create")) ||
+           calls(c, o, "std@hiset") ||
+           calls(c, o, "haxe.ds.IntMap.set") || calls(c, o, "haxe.ds.Int64Map.set") || calls(c, o, "haxe.ds.ObjectMap.set");
+}
+
 static int offset_of(HlCode *c, const char *cls, const char *name) {
     int t = hl_find_type(c, HOBJ, cls), f = t < 0 ? -1 : hl_type_field(c, t, name);
     int off = f < 0 ? -1 : wt_field_offset(c, t, f);
@@ -182,7 +190,7 @@ static int add_range_loop(HlCode *c, HlEdit *e, int draw, const Natives *nt) {
         if (f->ops[i].op == OJAlways && *hl_jump_target(&f->ops[i], 0) > i && *hl_jump_target(&f->ops[i], 0) <= load)
             merge = *hl_jump_target(&f->ops[i], 0);
     if (merge < 0) return wt_log("  Output.draw: no merge point after the sort"), hl_fun_free(f), -1;
-    // None of the game's tries (Output.onShaderError is never set): a redraw's exception is thrown after the join.
+    // Not the game's tries (set only by the shader prewarm): a redraw's exception is thrown after the join.
     for (int i = 0; i < f->nops; i++)
         if (f->ops[i].op == OTrap || f->ops[i].op == OEndTrap) f->ops[i] = wt_op(ONop, 0);
     int item = f->ops[load].a[0], cur = f->ops[body].a[0];
@@ -217,8 +225,9 @@ static int add_range_loop(HlCode *c, HlEdit *e, int draw, const Natives *nt) {
             return wt_log("  Output.draw: a loop lands on a return"), hl_fun_free(f), -1;
         rets++;
     }
-    HlOp trap[] = {wt_op(ONull, 1, cur), wt_op(OTrap, 2, rexc, at_catch + rets)};
-    if (hl_fun_insert_entry(f, merge, trap, 2))
+    // Written before the trap: HL 2.0's JIT gives a catch only the registers first written before its trap.
+    HlOp trap[] = {wt_op(ONull, 1, cur), wt_op(OInt, 2, rindex, hl_edit_int(e, 0)), wt_op(OTrap, 2, rexc, at_catch + rets)};
+    if (hl_fun_insert_entry(f, merge, trap, 3))
         return wt_log("  Output.draw: a loop lands on the sort's merge point"), hl_fun_free(f), -1;
     HlOp skip[] = {wt_op(OJAlways, 1, merge)};
     hl_fun_insert(f, 0, skip, 1);
@@ -352,15 +361,30 @@ static int apply_fix(HlCode *c, HlEdit *e, const int *fn) {
         HlFun *f = hl_fun_decode(c, fi);
         int any = 0;
         for (int i = 0; f && i < f->nops; i++)
-            any |= calls(c, &f->ops[i], "directx@create_*") || calls(c, &f->ops[i], "std@hiset") ||
-                   calls(c, &f->ops[i], "haxe.ds.IntMap.set") || calls(c, &f->ops[i], "haxe.ds.ObjectMap.set");
+            any |= fills_cache(c, &f->ops[i]);
         hl_fun_free(f);
         if (!any) continue;
         Plan *p = plan_for(c, fi);
         for (int i = 0; p && i < p->f->nops; i++)
-            if (calls(c, &p->f->ops[i], "directx@create_*") || calls(c, &p->f->ops[i], "std@hiset") ||
-                calls(c, &p->f->ops[i], "haxe.ds.IntMap.set") || calls(c, &p->f->ops[i], "haxe.ds.ObjectMap.set"))
-                failed |= add_edit(p, i, E_ENTRY, check, 1), guards++;
+            if (fills_cache(c, &p->f->ops[i])) failed |= add_edit(p, i, E_ENTRY, check, 1), guards++;
+    }
+
+    // Lazy caches the draw path fills outside the driver: a check where the miss branch starts, after the hit test.
+    static const struct {
+        const char *name;
+        int at, op, hit;
+    } misses[] = {
+        {"h3d.prim.Polygon.getBounds", 2, ONew, OJNotNull},          // this.bounds, made and filled once
+        {"h3d.impl.MemoryManager.getTriIndexes", 10, OInt, OJSGte}, // triIndexes32, disposed and remade larger
+    };
+    for (size_t k = 0; k < sizeof misses / sizeof misses[0]; k++) {
+        int fi = hl_find_function(c, misses[k].name);
+        Plan *p = fi < 0 ? NULL : plan_for(c, fi);
+        if (!p || !wt_expect(c, p->f, misses[k].at, misses[k].op, NULL) || !wt_expect(c, p->f, misses[k].at - 1, misses[k].hit, NULL)) {
+            failed = 1, wt_log("  %s: no miss branch at op %d", misses[k].name, misses[k].at);
+            continue;
+        }
+        failed |= add_edit(p, misses[k].at, E_ENTRY, check, 1), guards++;
     }
 
     qsort(edits, nedits, sizeof(Edit), by_plan_at_desc);

@@ -25,7 +25,7 @@ enum { PAL_NONE, PAL_TIMES_ABS, PAL_COPY };
 
 typedef struct {
     unsigned char kind, retarget, palette;
-    double *abs, *rel, *def, *parent, *add, *pal, *trans, *from, *from_pal, *target, *origin;
+    double *abs, *rel, *def, *parent, *add, *pal, *trans, *from, *from_pal;
 } Step;
 
 static Step steps[MAX_JOINTS];
@@ -187,9 +187,6 @@ static bool plan_skin(void *skin, double *tmp, int *count) {
         s->palette = PAL_NONE;
         int bind = i32(j, J_BIND);
         if (bind >= 0 && !plan_palette(s, palette, j, bind)) return false;
-        s->target = mat_of(jd, JD_TARGET);
-        s->origin = mat_of(jd, JD_ORIGIN);
-        NEED(s->target && s->origin, R_ALLOC);
     }
     *count = n;
     return true;
@@ -311,8 +308,6 @@ static void compute_skin(int n, double *tmp) {
         mul34(s->abs, own_pose(s, tmp), s->parent);
         if (s->add) mul34(s->abs, s->add, s->abs);
         if (s->palette) mul34(s->pal, s->trans, s->abs);
-        copy16(s->target, s->abs);
-        copy16(s->origin, s->abs);
     }
 }
 
