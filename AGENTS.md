@@ -52,8 +52,8 @@ repository is what gets published.
 
 The zip extracts into the game folder: `winmm.dll` and `wtfix-README.txt` next to `Wartales.exe` (the proxy must be
 there to load), everything else in `wtfix/`: `wtfix.ini`, `dll/` (`wtfix.hdll`, `wtdlss.dll`, `nvngx_dlss.dll`, `wtfsr.dll`),
-`licenses/`, and `logs/` made at run time (`wtfix.log`, `proxy.log`, NVIDIA's DLSS logs). Anything wtfix adds later,
-such as caches it generates, goes in `wtfix/` too. Uninstalling is deleting `winmm.dll`, `wtfix-README.txt` and
+`licenses/`, and, made at run time, `logs/` (`wtfix.log`, `proxy.log`, NVIDIA's DLSS logs) and `cache/` (filecache).
+Anything wtfix adds later goes in `wtfix/` too. Uninstalling is deleting `winmm.dll`, `wtfix-README.txt` and
 `wtfix/`. The proxy loads `wtfix/dll/wtfix.hdll` by path before the game's VM binds lib "wtfix" by bare name, which
 then gets the loaded module; `wtfix.hdll` finds `wtfix/` as the parent of its own `dll` folder (`wt_root`).
 

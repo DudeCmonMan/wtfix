@@ -6,7 +6,9 @@ changed.
 - NVIDIA DLSS or AMD FSR 3.1 (anti-aliasing or upscaling) in place of the game's TAA, with motion vectors.
 - Faster frames: the main render pass drawn with worker threads, cached battle shadows, prop culling, skin joints in
   C, fewer GC collections while loading.
-- Battle camera, HUD and save-list fixes, and an in-game settings panel (`Insert`).
+- Less stutter, and much shorter loads from a hard disk: small game files come from a cache, and textures stream in
+  instead of stopping the game.
+- Battle camera, HUD and save-list fixes, an optional frame rate cap, and an in-game settings panel (`Insert`).
 
 ## Install
 
@@ -21,6 +23,16 @@ Reinstalling or updating: delete the `wtfix` folder first (keep a copy of `wtfix
 - Press `Insert` in game to open the settings panel.
 - `wtfix/wtfix.ini` switches each fix on or off and holds its settings.
 - Logs go to `wtfix/logs`.
+
+## File cache
+
+- At the first start, wtfix offers to build its cache of small game files. It takes a few seconds on an SSD and could
+  take up to a few minutes on a hard drive. Skip it and the cache fills as you play; wtfix offers again at the next
+  start unless you tick "Do not ask again".
+- It takes about 370 MB of memory and of disk space (`wtfix/cache`). `memory_cap` under `[cache]` in
+  `wtfix/wtfix.ini` limits it: 512 MB or more is recommended, 400 is the least, -1 turns it off.
+- After a game update that changes many files the offer comes back; a build reads only new or changed files. You can
+  build the cache at any time from the settings panel, as after updating wtfix with the offer turned off.
 
 ## Uninstall
 

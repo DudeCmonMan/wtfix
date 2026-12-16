@@ -137,7 +137,7 @@ static int hl_ready(void) {
 }
 
 static struct {
-    uint64_t frames, splits, unsplit, redrawn, worker_errors, redraw_errors, aborted, put_back, put_back_threw;
+    uint64_t frames, splits, unsplit, redrawn, worker_errors, redraw_errors, aborted, waits, put_back, put_back_threw;
 } stats;
 static double pass_ticks;
 static uint64_t pass_at;
@@ -306,6 +306,8 @@ typedef struct {
 } Worker;
 static Worker workers[MAX_WORKERS + 1];
 static int nworkers, splitting, nsplit, main_left;
+static int recording; // the workers of a split, until the main thread has waited for them
+static DWORD main_thread;
 static void *range_closure, *main_output;
 static __thread Worker *ranged;
 static __thread bool on_worker;
@@ -352,22 +354,27 @@ static int start_workers(int n) {
 }
 
 static void join(void) {
+    if (!recording) return;
     HANDLE finished[MAX_WORKERS];
     for (int k = 1; k < nsplit; k++) finished[k - 1] = workers[k].finished;
     if (!test_range) hl.blocking(1);
     WaitForMultipleObjects(nsplit - 1, finished, TRUE, INFINITE);
     if (!test_range) hl.blocking(0);
+    recording = 0;
 }
 
-// At a frame start on the main thread: what a pass that threw left open, then the panel's worker count.
+// The main thread's range threw: the workers stop before the error reaches code that changes what they read.
+static void defer_abort(void) {
+    if (!splitting) return;
+    join();
+    for (int k = 1; k < nsplit; k++) RELEASE(workers[k].list), workers[k].list = NULL;
+    splitting = 0, stats.aborted++;
+}
+HL_PRIM(defer_abort)
+
+// At a frame start on the main thread: the panel's worker count.
 static void defer_frame(void) {
-    stats.frames++, material = -1;
-    if (splitting) { // a throw in the main thread's range: the plain draw has none of the later ranges
-        join();
-        for (int k = 1; k < nsplit; k++) RELEASE(workers[k].list), workers[k].list = NULL;
-        splitting = 0, stats.aborted++;
-    }
-    depth = 0;
+    stats.frames++, material = -1, depth = 0;
     int want = (int)(wt_live[LIVE_DRAW_THREADS].value + 0.5);
     if (want == applied) return;
     applied = want, count = 0;
@@ -405,8 +412,9 @@ static void threads_begin(void *passes, void *output) {
         w->first = firsts[k], w->count = w->left = counts[k];
     }
     release(&s);
+    main_left = counts[0], main_output = output, splitting = recording = 1, nsplit = parts;
+    main_thread = GetCurrentThreadId();
     for (int k = 1; k < parts; k++) SetEvent(workers[k].go);
-    main_left = counts[0], main_output = output, splitting = 1, nsplit = parts;
     stats.splits++;
 }
 
@@ -525,9 +533,11 @@ HL_PRIM(range_more)
 static void range_put_back(void) { ranged->put_back = 1; }
 HL_PRIM(range_put_back)
 
-// Before anything that fills a cache shared by every thread: a worker gives its range up (the main thread draws it).
+// Before anything that changes what every thread reads: a worker gives its range up (the main thread draws it), and the
+// main thread waits for the workers first, so that none reads what it is changing.
 static void worker_check(void) {
     if (on_worker) hl.throw_(NULL);
+    if (recording && GetCurrentThreadId() == main_thread) join(), stats.waits++;
 }
 HL_PRIM(worker_check)
 

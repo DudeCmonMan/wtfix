@@ -36,6 +36,7 @@ WtLive wt_live[LIVE_COUNT] = {
     {"Game sharpen filter", "upscaler", "dlss_sharpen", "%.0f", 0, 0, 0, 0, 1, true, false},
     {"Sharper textures", "upscaler", "mip_bias", "%.0f", 1, 0, 1, 0, 1, true, false},
     {"Panel scale", "ui", "panel_scale", "%.1fx", 1, 1, 1, 0.5, 2, false, false},
+    {"Stream textures", "perf", "stream_textures", "%.0f", 1, 0, 1, 0, 1, true, false},
 };
 
 static wchar_t ini_path[MAX_PATH];
@@ -54,6 +55,7 @@ static LONG takers_of(int id) {
     if (id == LIVE_FPS_LIMITER || id == LIVE_FPS_LIMIT) return 0;
     if (id == LIVE_DLSS_MODE || id == LIVE_DLSS_MIP_BIAS || id == LIVE_FSR_SHARPNESS) return 0;
     if (id == LIVE_PANEL_SCALE) return 0;
+    if (id == LIVE_TEX_STREAM) return 0;
     // The game's Sharpen follows the upscaler.
     if (id == LIVE_DLSS || id == LIVE_DLSS_SHARPEN || id == LIVE_UPSCALER) return 1L << LIVE_TAKE_DLSS;
     return (1L << LIVE_TAKE_CONSTS) | (1L << LIVE_TAKE_HUDS);

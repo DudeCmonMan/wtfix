@@ -31,6 +31,8 @@ Reinstalling or updating: delete the wtfix folder first (keep a copy of wtfix\wt
 Settings
 - Press [Insert] in game to open the settings panel.
 - wtfix\wtfix.ini switches each fix (name=0 turns it off) and holds their settings.
+- The first start offers to build a cache of small game files (wtfix\cache, about 370 MB of memory and disk space):
+  shorter loads and less stutter, above all on a hard disk. [cache] in wtfix\wtfix.ini limits it or turns it off.
 - Each start writes wtfix\logs\wtfix.log: one line per fix, "on" or "OFF" with the reason.
 - A game update that changes what a fix patches turns that fix off; the game then runs as it would without it.
 

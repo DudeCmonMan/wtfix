@@ -9,6 +9,7 @@
 #include "backends/imgui_impl_dx11.h"
 #include "backends/imgui_impl_win32.h"
 #include "live.h"
+#include "filecache.h"
 
 extern "C" void wt_log(const char *format, ...);
 extern "C" int wt_shadow_stats(char *out, int size);
@@ -35,6 +36,9 @@ static HWND window;
 static ID3D11Device *device;
 static ID3D11DeviceContext *context;
 static bool ready, failed, shown;
+static enum { OFFER_NONE, OFFER_ASK, OFFER_BUILD, OFFER_DONE, OFFER_SKIPPED, OFFER_OFF } offer;
+static int missing;
+enum { WORTH_ASKING = 500 }; // fewer are cached as the game reads them
 static float res_scale = 1, ui_scale = 1;
 static const char *status = "";
 
@@ -43,7 +47,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM w, LPARAM l) {
         if (msg == WM_KEYDOWN && !(l & (1 << 30))) shown = !shown;
         return 0;
     }
-    if (shown) {
+    if (shown || offer) {
         ImGui_ImplWin32_WndProcHandler(h, msg, w, l);
         const ImGuiIO &io = ImGui::GetIO();
         bool mouse = msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST, keys = msg >= WM_KEYFIRST && msg <= WM_KEYLAST;
@@ -97,6 +101,13 @@ static void build_style(float scale) {
     ui_scale = scale;
 }
 
+static void set_ini(const wchar_t *key, int value) {
+    wchar_t text[16];
+    swprintf(text, 16, L"%d", value);
+    if (!WritePrivateProfileStringW(L"cache", key, text, wt_live_ini()))
+        wt_log("overlay: cannot write %ls to wtfix.ini (error %lu)", key, GetLastError());
+}
+
 static bool start(const DxDriver *d) {
     DXGI_SWAP_CHAIN_DESC desc;
     if (FAILED(d->swapchain->GetDesc(&desc)) || !desc.OutputWindow) return false;
@@ -115,6 +126,7 @@ static bool start(const DxDriver *d) {
     ImGui_ImplDX11_Init(device, context);
     real_wndproc = (WNDPROC)SetWindowLongPtrW(window, GWLP_WNDPROC, (LONG_PTR)wndproc);
     ready = true;
+    if (wt_filecache_offer() && (missing = wt_filecache_missing()) >= WORTH_ASKING) offer = OFFER_ASK;
     wt_log("overlay: ready on the game window (%ldx%ld); Insert opens it", r.right, r.bottom);
     return true;
 }
@@ -197,6 +209,15 @@ static void panel(void) {
         char shadow_stats[160];
         wt_shadow_stats(shadow_stats, sizeof shadow_stats);
         ImGui::TextDisabled("Shadow cache: %s", shadow_stats);
+        row(LIVE_TEX_STREAM);
+        char cache_stats[128];
+        wt_filecache_stats(cache_stats, sizeof cache_stats);
+        ImGui::TextDisabled("File cache: %s", cache_stats);
+        ImGui::BeginDisabled(wt_filecache_cap() < 0);
+        if (ImGui::Button("Build the file cache now")) wt_filecache_fill();
+        ImGui::EndDisabled();
+        ImGui::SetItemTooltip("Caches every file that is missing or out of date.\n"
+                              "Best done in the main menu: on a hard disk it can take a few minutes.");
         row(LIVE_FX_LOOKAT);
         char fxlook_stats[96];
         wt_fxlook_stats(fxlook_stats, sizeof fxlook_stats);
@@ -241,6 +262,99 @@ static void panel(void) {
     ImGui::End();
 }
 
+static void cache_answer(int mb, bool never) {
+    if (mb != wt_filecache_cap()) set_ini(L"memory_cap", mb);
+    wt_filecache_set_cap(mb);
+    if (never) set_ini(L"ask_to_build_cache", 0);
+}
+
+static const char *files_text(char *text, int size, int n) {
+    if (n < 1000) snprintf(text, size, n == 1 ? "%d file" : "%d files", n);
+    else snprintf(text, size, "%d,%03d files", n / 1000, n % 1000);
+    return text;
+}
+
+static void cap_row(int *mb) {
+    static const int caps[] = {WT_CACHE_MIN_CAP, 512, 1024, 1536, 2048};
+    char text[16];
+    snprintf(text, sizeof text, "%d MB", *mb);
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("Memory cap");
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(110 * ui_scale);
+    if (!ImGui::BeginCombo("##cap", text)) return;
+    for (int cap : caps) {
+        snprintf(text, sizeof text, "%d MB", cap);
+        if (ImGui::Selectable(text, cap == *mb)) *mb = cap;
+    }
+    ImGui::EndCombo();
+}
+
+static void offer_window(void) {
+    static const char later[] = "You can build the cache at any time in the Insert menu.";
+    char text[32];
+    static bool never;
+    static int mb = wt_filecache_cap();
+    ImVec2 middle = ImGui::GetMainViewport()->GetCenter(), button(130 * ui_scale, 0);
+    ImGui::SetNextWindowPos(middle, ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(470 * ui_scale, 0));
+    ImGui::Begin("wtfix: build the file cache?", NULL, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoMove);
+    if (offer == OFFER_ASK) {
+        if (wt_filecache_changed()) ImGui::TextWrapped("Looks like the game updated or pack files have changed.");
+        else ImGui::TextWrapped("wtfix caches game files as you play to reduce stuttering. If you allow wtfix to build the cache before you "
+                                "play, you can reduce in-game stuttering immediately.");
+        ImGui::Spacing();
+        ImGui::TextWrapped("%s need to be cached. It takes a few seconds at most on an SSD and could take up to a few minutes on a hard "
+                           "drive.", files_text(text, sizeof text, missing));
+        ImGui::Spacing();
+        cap_row(&mb);
+        ImGui::TextWrapped("This is only a limit: the cache takes the memory it needs, about 370 MB once built and a little more as you "
+                           "play, and as much disk space. A cap of at least 512 MB is recommended.");
+        ImGui::Spacing();
+        ImGui::TextUnformatted("Do you want to build the cache now?");
+        ImGui::Spacing();
+        ImGui::Checkbox("Do not ask again", &never);
+        ImGui::Spacing();
+        if (ImGui::Button("Build Cache", button)) {
+            cache_answer(mb, never);
+            wt_filecache_fill();
+            offer = OFFER_BUILD;
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Skip Cache", button)) {
+            cache_answer(mb, never);
+            offer = OFFER_SKIPPED;
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Do not cache (Disabled)", ImVec2(180 * ui_scale, 0))) {
+            cache_answer(-1, never);
+            offer = OFFER_OFF;
+        }
+    } else if (offer == OFFER_SKIPPED || offer == OFFER_OFF) {
+        ImGui::TextWrapped("%s", offer == OFFER_OFF ? "The cache is off. To turn it back on, set memory_cap in wtfix.ini to 512 or more." : later);
+        ImGui::Spacing();
+        if (ImGui::Button("Close", button)) offer = OFFER_NONE;
+    } else {
+        float progress = wt_filecache_progress();
+        if (progress < 0 && offer == OFFER_BUILD) {
+            offer = OFFER_DONE;
+            missing = wt_filecache_missing();
+            if (missing >= WORTH_ASKING) set_ini(L"ask_to_build_cache", 0); // the cap is too low: asking again would not help
+        }
+        char stats[128];
+        wt_filecache_stats(stats, sizeof stats);
+        if (progress >= 0) ImGui::TextUnformatted("Building the cache. You can play, but it is faster to wait.");
+        else if (missing) ImGui::TextWrapped("The cache is full: %s did not fit under the memory cap.", files_text(text, sizeof text, missing));
+        else ImGui::TextUnformatted("Done.");
+        ImGui::ProgressBar(progress < 0 ? 1 : progress, ImVec2(-1, 0));
+        ImGui::TextDisabled("%s", stats);
+        ImGui::TextWrapped("%s", later);
+        ImGui::Spacing();
+        if (ImGui::Button(progress < 0 ? "Close" : "Hide", button)) offer = OFFER_NONE;
+    }
+    ImGui::End();
+}
+
 // The back buffer's view is made for the frame and released: the game's ResizeBuffers fails while one is held.
 static void draw(IDXGISwapChain *chain) {
     ID3D11Texture2D *back = NULL;
@@ -257,7 +371,8 @@ static void draw(IDXGISwapChain *chain) {
     ImGui_ImplDX11_NewFrame();
     ImGui_ImplWin32_NewFrame();
     ImGui::NewFrame();
-    panel();
+    if (shown) panel();
+    if (offer) offer_window();
     ImGui::Render();
     ID3D11RenderTargetView *old_target = NULL;
     ID3D11DepthStencilView *old_depth = NULL;
@@ -285,7 +400,8 @@ static void overlay_frame(const HlDynamic *boxed) {
         use_device(d->device);
         ImGui_ImplDX11_Init(device, context);
     }
-    if (shown) draw(d->swapchain);
+    if (offer && !wt_filecache_offer()) offer = OFFER_NONE; // a save is played
+    if (shown || offer) draw(d->swapchain);
 }
 
 extern "C" __declspec(dllexport) void *hlp_overlay_frame(const char **sign) {

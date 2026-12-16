@@ -54,7 +54,7 @@ int wt_defer_off_obj = -1, wt_defer_off_calls = -1, wt_defer_off_tris = -1, wt_d
     wt_defer_off_params_content = -1;
 
 // Registers an edit asks for, added to the function when it is applied.
-enum { R_VOID = -1, R_BOOL = -2, R_DYN = -3, R_DYN2 = -4, R_CLOSURE = -5, R_COUNT = 5 };
+enum { R_VOID = -1, R_BOOL = -2, R_COUNT = 2 };
 enum { E_ENTRY, E_PLAIN, E_REPLACE };
 
 typedef struct {
@@ -102,7 +102,7 @@ static int by_plan_at_desc(const void *a, const void *b) {
 // A plan's edits, last op first so each one's position still holds, with the registers they asked for.
 static int apply_plan(Plan *p, Edit *first, int n) {
     HlFun *f = p->f;
-    int regs[R_COUNT] = {-1, -1, -1, -1, -1}, types[R_COUNT] = {tvoid, tbool, tdyn, tdyn, tclosure};
+    int regs[R_COUNT] = {-1, -1}, types[R_COUNT] = {tvoid, tbool};
     for (int k = 0; k < n; k++) {
         Edit *e = &first[k];
         HlOp block[7];
@@ -156,6 +156,11 @@ static int find_loop(HlCode *c, const HlFun *f, int *load, int *body, int *exit)
     return 0;
 }
 
+static int ends_with(const char *s, const char *end) {
+    size_t n = strlen(s), m = strlen(end);
+    return n >= m && !strcmp(s + n - m, end);
+}
+
 static int calls(HlCode *c, const HlOp *o, const char *name) {
     if (o->op < OCall0 || o->op > OCallN) return 0;
     char buf[256];
@@ -178,7 +183,7 @@ static int offset_of(HlCode *c, const char *cls, const char *name) {
 }
 
 typedef struct {
-    int begin, closure, object, end, frame, first, more, mset, mget, all, check, i2f, put_back;
+    int begin, closure, object, end, abort, frame, first, more, mset, mget, all, check, i2f, put_back;
 } Natives;
 
 // The workers' loop: Output.draw from the sort's merge point, the list from range_first, stopping on range_more.
@@ -236,6 +241,32 @@ static int add_range_loop(HlCode *c, HlEdit *e, int draw, const Natives *nt) {
     return findex;
 }
 
+// Output.draw: the split, the main thread's turns, the join, and a trap around its range.
+static int split_draw(HlCode *c, HlFun *f, int range, const Natives *nt) {
+    int load, body, exit;
+    if (find_loop(c, f, &load, &body, &exit)) return -1;
+    for (int i = 0; i < load; i++)
+        if (hl_is_jump(f->ops[i].op) && *hl_jump_target(&f->ops[i], 0) == exit)
+            return wt_log("  Output.draw: a jump leads past the loop, to its trap's end"), -1;
+    int rvoid = f->nregs, rbool = rvoid + 1, rclosure = rvoid + 2, rpasses = rvoid + 3, routput = rvoid + 4, rexc = rvoid + 5;
+    if (f->nregs + 6 > 1024) return -1;
+    f->regs[rvoid] = tvoid, f->regs[rbool] = tbool, f->regs[rclosure] = tclosure;
+    f->regs[rpasses] = f->regs[routput] = f->regs[rexc] = tdyn, f->nregs += 6;
+    int at_catch = f->nops;
+    const HlOp threw[] = {wt_op(OCall0, 2, rvoid, nt->abort), wt_op(ORethrow, 1, rexc)};
+    hl_fun_insert(f, at_catch, threw, 2);
+    const HlOp end[] = {wt_op(OEndTrap, 1, 1), wt_op(OCall0, 2, rvoid, nt->end)};
+    if (hl_fun_insert_entry(f, exit, end, 2)) return -1;
+    const HlOp turn[] = {wt_op(OCall0, 2, rbool, nt->object), wt_op(OJFalse, 2, rbool, exit)};
+    hl_fun_insert(f, body, turn, 2);
+    at_catch += 4;
+    const HlOp begin[] = {wt_op(OStaticClosure, 2, rclosure, range),       wt_op(OMov, 2, rpasses, rclosure),
+                          wt_op(OCall1, 3, rvoid, nt->closure, rpasses),   wt_op(OMov, 2, rpasses, 1),
+                          wt_op(OMov, 2, routput, 0),                      wt_op(OCall2, 4, rvoid, nt->begin, rpasses, routput),
+                          wt_op(OTrap, 2, rexc, at_catch)};
+    return hl_fun_insert_entry(f, load, begin, 7);
+}
+
 static int apply_fix(HlCode *c, HlEdit *e, const int *fn) {
     tvoid = hl_find_type(c, HVOID, NULL), tbool = hl_find_type(c, HBOOL, NULL), tdyn = hl_find_type(c, HDYN, NULL);
     int ti32 = hl_find_type(c, HI32, NULL), i2f = hl_find_function(c, "haxe.io.$FPHelper.i32ToFloat");
@@ -268,6 +299,7 @@ static int apply_fix(HlCode *c, HlEdit *e, const int *fn) {
     Natives nt = {
         hl_edit_native(e, "wtfix", "defer_begin", t_dd), hl_edit_native(e, "wtfix", "defer_closure", t_d),
         hl_edit_native(e, "wtfix", "defer_object", t_b), hl_edit_native(e, "wtfix", "defer_end", t_v),
+        hl_edit_native(e, "wtfix", "defer_abort", t_v),
         hl_edit_native(e, "wtfix", "defer_frame", t_v), hl_edit_native(e, "wtfix", "range_first", t_dret),
         hl_edit_native(e, "wtfix", "range_more", t_b), hl_edit_native(e, "wtfix", "material_set", t_iv),
         hl_edit_native(e, "wtfix", "material_get", t_i), hl_edit_native(e, "wtfix", "params_upload_all", t_b),
@@ -280,19 +312,9 @@ static int apply_fix(HlCode *c, HlEdit *e, const int *fn) {
     nplans = nedits = 0;
     int failed = !plans || !edits;
 
-    // Output.draw: the split, the main thread's turns, the join.
     Plan *draw = plan_for(c, fn[0]);
-    int load, body, exit;
-    if (!draw || find_loop(c, draw->f, &load, &body, &exit)) failed = 1;
-    else {
-        HlOp end[] = {wt_op(OCall0, 2, R_VOID, nt.end)};
-        HlOp turn[] = {wt_op(OCall0, 2, R_BOOL, nt.object), wt_op(OJFalse, 2, R_BOOL, exit)};
-        HlOp begin[] = {wt_op(OStaticClosure, 2, R_CLOSURE, range), wt_op(OMov, 2, R_DYN, R_CLOSURE),
-                        wt_op(OCall1, 3, R_VOID, nt.closure, R_DYN), wt_op(OMov, 2, R_DYN, 1),
-                        wt_op(OMov, 2, R_DYN2, 0), wt_op(OCall2, 4, R_VOID, nt.begin, R_DYN, R_DYN2)};
-        failed |= add_edit(draw, exit, E_ENTRY, end, 1) || add_edit(draw, body, E_PLAIN, turn, 2) ||
-                  add_edit(draw, load, E_ENTRY, begin, 6);
-    }
+    if (!draw || split_draw(c, draw->f, range, &nt)) failed = 1;
+    else draw->changed = 1;
     HlOp frame[] = {wt_op(OCall0, 2, R_VOID, nt.frame)};
     failed |= add_edit(plan_for(c, fn[1]), 0, E_ENTRY, frame, 1);
 
@@ -340,10 +362,11 @@ static int apply_fix(HlCode *c, HlEdit *e, const int *fn) {
     if (rf < 0 || fp->f->nops < 2) failed = 1, wt_log("  FPHelper.i32ToFloat: no f32 register");
     else fp->f->ops[0] = wt_op(OCall1, 3, rf, nt.i2f, 0), fp->f->ops[1] = wt_op(ORet, 1, rf), fp->f->nops = 2, fp->changed = 1;
 
-    // Worker checks before anything that allocates, compiles or fills a cache the driver or the engine keeps.
+    // Worker checks before anything that allocates, frees, compiles or fills a cache the driver or the engine keeps.
     static const char *const entries[] = {"h3d.impl.DirectXDriver.compileShader", "h3d.impl.DirectXDriver.makeLayout",
                                           "h3d.mat.Texture.alloc", "h3d.impl.MemoryManager.allocBuffer",
-                                          "h3d.impl.MemoryManager.allocTexture"};
+                                          "h3d.impl.MemoryManager.allocTexture", "h3d.impl.MemoryManager.freeBuffer",
+                                          "h3d.impl.MemoryManager.deleteTexture", "hxd.MultiFormat.makeMapping"};
     HlOp check[] = {wt_op(OCall0, 2, R_VOID, nt.check)};
     int guards = 0;
     for (size_t k = 0; k < sizeof entries / sizeof entries[0]; k++) {
@@ -351,9 +374,13 @@ static int apply_fix(HlCode *c, HlEdit *e, const int *fn) {
         if (fi < 0) failed = 1, wt_log("  no %s", entries[k]);
         else failed |= add_edit(plan_for(c, fi), 0, E_ENTRY, check, 1), guards++;
     }
+    int tengine = hl_find_type(c, HOBJ, "h3d.Engine"), primitives = 0;
     for (int fi = 0; fi < c->nfunctions; fi++) {
         char name[256];
         hl_function_name(c, c->functions[fi].findex, 0, name, sizeof name);
+        const HlType *type = &c->types[c->functions[fi].type];
+        if (ends_with(name, ".alloc") && type->nargs == 2 && type->args[1] == tengine)
+            failed |= add_edit(plan_for(c, fi), 0, E_ENTRY, check, 1), guards++, primitives++;
         if (strncmp(name, "h3d.impl.DirectXDriver.", 23) && strncmp(name, "h3d.Engine.", 11)) continue;
         int entry = 0;
         for (size_t k = 0; k < sizeof entries / sizeof entries[0]; k++) entry |= !strcmp(name, entries[k]);
@@ -369,13 +396,21 @@ static int apply_fix(HlCode *c, HlEdit *e, const int *fn) {
             if (fills_cache(c, &p->f->ops[i])) failed |= add_edit(p, i, E_ENTRY, check, 1), guards++;
     }
 
-    // Lazy caches the draw path fills outside the driver: a check where the miss branch starts, after the hit test.
+    if (!primitives) failed = 1, wt_log("  no primitive's alloc(h3d.Engine)");
+
+    // What the draw path fills outside the driver: a check where the miss branch starts, after the hit test.
     static const struct {
         const char *name;
         int at, op, hit;
     } misses[] = {
         {"h3d.prim.Polygon.getBounds", 2, ONew, OJNotNull},          // this.bounds, made and filled once
         {"h3d.impl.MemoryManager.getTriIndexes", 10, OInt, OJSGte}, // triIndexes32, disposed and remade larger
+        {"h3d.impl.MemoryManager.getQuadIndexes", 16, OInt, OJSGte}, // the same for quads
+        {"hxd.BufferFormat.resolveMapping", 17, OInt, ORet},        // mappings, grown to the format's number
+        {"h3d.mat.$Texture.fromColor", 30, ONew, ORet},             // the engine's textures of one color
+        {"h3d.mat.$Texture.defaultCubeTexture", 10, ONew, ORet},    // the engine's resCache
+        {"h3d.scene.Graphics.flush", 6, OGetThis, ORet},            // lines drawn since the last time, through static buffers
+        {"h3d.prim.BigPrimitive.flush", 2, OGetThis, OJNull},       // the same
     };
     for (size_t k = 0; k < sizeof misses / sizeof misses[0]; k++) {
         int fi = hl_find_function(c, misses[k].name);
