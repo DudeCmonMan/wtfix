@@ -10,6 +10,7 @@
 #include "backends/imgui_impl_win32.h"
 #include "live.h"
 #include "filecache.h"
+#include "modelstream.h"
 
 extern "C" void wt_log(const char *format, ...);
 extern "C" int wt_shadow_stats(char *out, int size);
@@ -210,6 +211,10 @@ static void panel(void) {
         wt_shadow_stats(shadow_stats, sizeof shadow_stats);
         ImGui::TextDisabled("Shadow cache: %s", shadow_stats);
         row(LIVE_TEX_STREAM);
+        row(LIVE_MODEL_STREAM);
+        char model_stats[128];
+        wt_modelstream_stats(model_stats, sizeof model_stats);
+        ImGui::TextDisabled("Models streamed: %s", model_stats);
         char cache_stats[128];
         wt_filecache_stats(cache_stats, sizeof cache_stats);
         ImGui::TextDisabled("File cache: %s", cache_stats);

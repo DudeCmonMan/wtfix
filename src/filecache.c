@@ -451,6 +451,13 @@ static int cache_put(const uint8_t *out, int pos, int n) {
 }
 HL_PRIM(cache_put)
 
+bool wt_filecache_holds(int pak, uint64_t at, uint32_t n) {
+    AcquireSRWLockShared(&lock);
+    bool held = holding(pak, at, n) != NULL;
+    ReleaseSRWLockShared(&lock);
+    return held;
+}
+
 static void keep_extent(int pak, uint64_t at, uint32_t n, const uint8_t *bytes) {
     Entry e = {.at = at, .check = hash(bytes, n), .n = n, .extent = 1};
     AcquireSRWLockExclusive(&lock);

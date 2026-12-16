@@ -1,10 +1,11 @@
 // The game streams only the world map's ground; with [perf] stream_textures every texture that can does, not read whole
-// on the main thread when first drawn. What is drawn once and kept must not stay blurred: copies load theirs whole, and
-// portraits and shadowcache's static map are drawn again. A terrain is built once its surfaces' textures are in, but a
+// on the main thread when first drawn; in the 3D scene one without mips has the game's placeholder until it is read. What is
+// drawn once and kept must not stay blurred: screen effects and copies load theirs whole, and portraits and
+// shadowcache's static map are drawn again. A terrain is built once its surfaces' textures are in, but a
 // battle reads its heights at once: a texture already streaming is read whole first.
 #include "../fix.h"
 
-enum { T_BASE, T_READ, T_ASKED, T_ARRIVED, T_FRAME, T_PORTRAIT, T_REDRAWS, T_REDRAW_LATER, T_CANCELLED, T_STREAMS, T_SURFACES, T_FIND, T_IMAGE, T_LOAD_NOW, T_COPY, T_SCREEN, T_COUNT };
+enum { T_BASE, T_READ, T_ASKED, T_ARRIVED, T_FRAME, T_PORTRAIT, T_REDRAWS, T_REDRAW_LATER, T_CANCELLED, T_STREAMS, T_SURFACES, T_FIND, T_IMAGE, T_LOAD_NOW, T_COPY, T_SCREEN, T_LOAD, T_COUNT };
 static const WtTarget targets[T_COUNT] = {
     {"hxd.res.TextureStream.loadBaseMips", 0x17e854628601761full}, // op 7: not a forced full load; op 30: the small mips only
     {"sys.io.FileInput.readBytes", 0x56e766516a52d47dull},          // op 17: r5 = file_read(r9, r11, r2, r3); may return less than r3
@@ -21,10 +22,24 @@ static const WtTarget targets[T_COUNT] = {
     {"hxd.res.Any.toImage", 0},
     {"hxd.res.Image.loadSync", 0},
     {"h3d.pass.$Copy.run", 0},                                     // calls go first and before each return, here and below
-    {"h3d.pass.$ScreenFx.run", 0},
+    {"h3d.pass.ScreenFx.render", 0},
+    {"hxd.res.TextureStream.load", 0x10486f635229e40full}, // op 6: no mips and not forced; op 22: the placeholder
 };
 
 enum { ASK = 7, SMALL_MIPS = 30, FILE_READ = 17, R_LEN = 3 };
+
+static int placeholders(HlCode *c, HlEdit *e, int target, int later, int tbool) {
+    enum { WHOLE = 6, PLACEHOLDER = 22 };
+    HlFun *f = hl_fun_decode(c, target);
+    if (!f) return -1;
+    int rlater = f->nregs++;
+    f->regs[rlater] = tbool;
+    const HlOp ask[] = {wt_op(OCall0, 2, rlater, later), wt_op(OJTrue, 2, rlater, PLACEHOLDER)};
+    hl_fun_insert(f, WHOLE, ask, 2);
+    int failed = hl_edit_replace(e, target, f);
+    hl_fun_free(f);
+    return failed;
+}
 
 // The native is handed `this` when tdyn is its type, else nothing.
 static int call_first(HlCode *c, HlEdit *e, int target, int native, int tvoid, int tdyn) {
@@ -188,8 +203,9 @@ static int apply(HlCode *c, HlEdit *e, const int *fn) {
              call_first(c, e, fn[T_ARRIVED], arrived, tvoid, tdyn) || call_first(c, e, fn[T_FRAME], frame, tvoid, -1) ||
              call_first(c, e, fn[T_CANCELLED], cancelled, tvoid, tdyn) || surfaces(c, e, fn) ||
              empty_slots(c, e, fn[T_STREAMS], tvoid, ti32) ||
+             placeholders(c, e, fn[T_LOAD], hl_edit_native(e, "wtfix", "tex_later", t_async), tbool) ||
              portraits(c, e, fn, t_void, t_async, t_step, tvoid, tbool, ti32);
-    for (int k = T_COPY; k < T_COUNT && !failed; k++) failed = whole_inside(c, e, fn[k], whole, ti32, tvoid);
+    for (int k = T_COPY; k <= T_SCREEN && !failed; k++) failed = whole_inside(c, e, fn[k], whole, ti32, tvoid);
     return failed ? -1 : 0;
 }
 

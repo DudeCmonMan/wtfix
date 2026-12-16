@@ -8,6 +8,7 @@
 #include <string.h>
 #include "fix.h"
 #include "live.h"
+#include "modelstream.h"
 #include "texstream.h"
 #include "shadowfit.h"
 
@@ -265,7 +266,8 @@ static int shadow_plan(int new_texture) {
     bool moved;
     int r = shadow_plan_decide(&statics, new_texture != 0, refit, (int)slot[SHADOW_COUNT], slot[SHADOW_SIG], &moved);
     if (moved) note_moved();
-    if (wt_tex_take() && r == 1) r = 2; // a caster's leaves were cut out of a blurred texture
+    bool sharper = wt_tex_take(), came = wt_model_take();
+    if ((sharper || came) && r == 1) r = 2; // a caster's leaves were cut out of a blurred texture, or it was not there yet
     if (r == 2) drawn++;
     refit = false;
     return r;

@@ -2,6 +2,7 @@
 #include <windows.h>
 #include "fix.h"
 #include "live.h"
+#include "modelstream.h"
 #include "texstream.h"
 
 #define HL_PRIM(name) \
@@ -13,6 +14,10 @@ static bool arrived;
 static bool tex_async(void) { return wt_live[LIVE_TEX_STREAM].value >= 0.5 && !whole; }
 HL_PRIM(tex_async)
 
+// An image without small mips: the game's empty placeholder until a thread has read it.
+static bool tex_later(void) { return tex_async() && wt_in_frame(); }
+HL_PRIM(tex_later)
+
 static void tex_whole(int step) { whole += step; }
 HL_PRIM(tex_whole)
 
@@ -21,7 +26,7 @@ static DWORD main_thread;
 static bool redrawing, stays;
 
 static void tex_frame(void) {
-    whole = 0, redrawing = false; // one that threw never stepped back
+    whole = 0, redrawing = false, wt_frame_over(); // one that threw never stepped back
     main_thread = GetCurrentThreadId();
 }
 HL_PRIM(tex_frame)
@@ -97,7 +102,7 @@ HL_PRIM(portrait_redraw)
 static bool portrait_one(void) { return wt_live[LIVE_TEX_STREAM].value >= 0.5; } // one a frame
 HL_PRIM(portrait_one)
 
-// A hard disk does one read at a time: the streaming thread's go in pieces, between the main thread's, or late at worst.
+// A hard disk does one read at a time: the streaming thread's go in pieces, after the main thread's and models'.
 __declspec(dllimport) void hl_blocking(bool b);
 static volatile LONG main_reads;
 static volatile LONG64 main_read_end;
@@ -118,7 +123,7 @@ static int read_turn(int len) {
         return len;
     }
     hl_blocking(true);
-    for (LONG64 from = now_us(), t = from; (main_reads || t - main_read_end < QUIET_US) && t - from < LONGEST_US; t = now_us()) Sleep(1);
+    for (LONG64 from = now_us(), t = from; (main_reads || wt_models_reading() || t - main_read_end < QUIET_US) && t - from < LONGEST_US; t = now_us()) Sleep(1);
     hl_blocking(false);
     return len < PIECE ? len : PIECE;
 }
