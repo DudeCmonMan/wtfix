@@ -68,6 +68,8 @@ then gets the loaded module; `wtfix.hdll` finds `wtfix/` as the parent of its ow
 - AMD's SDK likewise: `tools/get_fsr_sdk.py` fetches MapleHinata's fork at a pinned commit into `fsr-sdk/` (or
   `FSR_SDK`), shader compiler included (build time only).
 - CI uses the same scripts. `build/`, `dist/`, `sdk/` and `fsr-sdk/` are ignored.
+- `versioninfo.sh` gives each DLL its Windows version info (virus scanners distrust DLLs without it), numbered by the tag;
+  any other build gets 0.0.0.0.
 - Warnings are errors. `wtfix.hdll` must not need MinGW runtime DLLs (`build.sh` checks).
 
 ## Not shipped

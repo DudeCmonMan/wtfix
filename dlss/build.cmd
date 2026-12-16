@@ -13,4 +13,4 @@ set "PATH=%PATH%;%ProgramFiles(x86)%\Microsoft Visual Studio\Installer"
 call "%VS%\VC\Auxiliary\Build\vcvars64.bat" >nul || exit /b 1
 if not exist "%OUT%\obj" mkdir "%OUT%\obj"
 cl /nologo /O2 /MT /EHsc /W4 /WX /LD /I"%SDK%\include" "%HERE%wtdlss.cpp" /Fo"%OUT%\obj\wtdlss.obj" /Fe"%OUT%\wtdlss.dll" ^
-  /link /NOLOGO /IMPLIB:"%OUT%\obj\wtdlss.lib" "%SDK%\lib\Windows_x86_64\x64\nvsdk_ngx_s.lib" d3d11.lib advapi32.lib user32.lib || exit /b 1
+  /link /NOLOGO /IMPLIB:"%OUT%\obj\wtdlss.lib" "%OUT%\obj\wtdlss.res" "%SDK%\lib\Windows_x86_64\x64\nvsdk_ngx_s.lib" d3d11.lib advapi32.lib user32.lib || exit /b 1

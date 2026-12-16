@@ -25,4 +25,4 @@ cl /nologo /c /O2 /MT /EHsc /std:c++17 /W3 /DFFX_GCC /D_SILENCE_CXX17_CODECVT_HE
 cl /nologo /c /O2 /MT /W3 "%S%\src\backends\dx11\DXBCChecksum.c" "%S%\src\backends\dx11\md5.c" /Fo"%OUT%\obj\fsr/" || exit /b 1
 cl /nologo /c /O2 /MT /EHsc /std:c++17 /W4 /WX /DFFX_GCC /external:W0 /external:I"%S%\include" ^
   /external:I"%S%\src\backends\shared" /I"%HERE%..\dlss" "%HERE%wtfsr.cpp" "%HERE%shaderblobs.cpp" /Fo"%OUT%\obj\fsr/" || exit /b 1
-link /nologo /DLL /OUT:"%OUT%\wtfsr.dll" /IMPLIB:"%OUT%\obj\fsr\wtfsr.lib" "%OUT%\obj\fsr\*.obj" d3d11.lib dxguid.lib || exit /b 1
+link /nologo /DLL /OUT:"%OUT%\wtfsr.dll" /IMPLIB:"%OUT%\obj\fsr\wtfsr.lib" "%OUT%\obj\fsr\*.obj" "%OUT%\obj\wtfsr.res" d3d11.lib dxguid.lib || exit /b 1

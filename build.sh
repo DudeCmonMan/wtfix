@@ -15,10 +15,16 @@ CFLAGS="-O2 -ffp-contract=off -Wall -Wextra -Werror -Wno-unused-parameter -stati
 CXXFLAGS="-O2 -std=c++17 -fno-exceptions -fno-rtti -I$IMGUI -I$HERE/src"
 mkdir -p "$OUT/obj"
 
+. "$HERE/versioninfo.sh"
+versioninfo winmm.dll "wtfix loader (winmm proxy) for Wartales" coff "$OUT/obj/winmm.version.o"
+versioninfo wtfix.hdll "wtfix fixes for Wartales" coff "$OUT/obj/wtfix.version.o"
+versioninfo wtdlss.dll "wtfix NVIDIA DLSS library for Wartales" res "$OUT/obj/wtdlss.res"
+versioninfo wtfsr.dll "wtfix AMD FSR 3.1 library (FidelityFX SDK, MIT) for Wartales" res "$OUT/obj/wtfsr.res"
+
 { echo "LIBRARY winmm"; echo "EXPORTS"
   sed -nE 's/^ *NAMED\(([A-Za-z0-9_]+), ([0-9]+)\).*/    \1=proxy_\1 @\2/p; s/^ *UNNAMED\(([0-9]+)\).*/    proxy_ord_\1 @\1 NONAME/p' \
     "$HERE/proxy/exports.h"; } > "$OUT/winmm.def"
-$CC $CFLAGS -shared -o "$OUT/winmm.dll" "$HERE/proxy/winmm.c" "$OUT/winmm.def"
+$CC $CFLAGS -shared -o "$OUT/winmm.dll" "$HERE/proxy/winmm.c" "$OUT/winmm.def" "$OUT/obj/winmm.version.o"
 
 # libhl.dll is the game's: linked by name, never shipped.
 $DLLTOOL -d "$HERE/src/libhl.def" -l "$OUT/libhl.a"
@@ -34,7 +40,7 @@ for f in imgui imgui_draw imgui_tables imgui_widgets backends/imgui_impl_dx11 ba
   OBJS="$OBJS $o"
 done
 $CXX $CXXFLAGS -Wall -Wextra -Werror -Wno-unused-parameter -c "$HERE/src/overlay.cpp" -o "$OUT/obj/overlay.o"
-$CXX -shared -static -o "$OUT/wtfix.hdll" $OBJS "$OUT/obj/overlay.o" "$OUT/libhl.a" \
+$CXX -shared -static -o "$OUT/wtfix.hdll" $OBJS "$OUT/obj/overlay.o" "$OUT/obj/wtfix.version.o" "$OUT/libhl.a" \
   -ld3d11 -ldxgi -ld3dcompiler -ldwmapi -limm32 -lgdi32
 # The game loads only system DLLs and libhl next to wtfix: no MinGW runtime may be needed.
 if objdump -p "$OUT/wtfix.hdll" "$OUT/winmm.dll" | grep -iE "DLL Name: (libgcc|libstdc|libwinpthread)"; then

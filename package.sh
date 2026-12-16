@@ -5,7 +5,7 @@ set -e
 HERE=$(cd "$(dirname "$0")" && pwd)
 SDK=${DLSS_SDK:-$HERE/sdk}
 FSR_SDK=${FSR_SDK:-$HERE/fsr-sdk}
-VERSION=${VERSION:-$(date +%Y%m%d-%H%M%S)}
+export VERSION=${VERSION:-$(date +%Y%m%d-%H%M%S)}
 sh "$HERE/build.sh"
 STAGE=$HERE/dist/.stage_$VERSION
 mkdir -p "$STAGE/wtfix/dll" "$STAGE/wtfix/licenses"
