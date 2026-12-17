@@ -5,7 +5,7 @@
 // battle reads its heights at once: a texture already streaming is read whole first.
 #include "../fix.h"
 
-enum { T_BASE, T_READ, T_ASKED, T_ARRIVED, T_FRAME, T_PORTRAIT, T_REDRAWS, T_REDRAW_LATER, T_CANCELLED, T_STREAMS, T_SURFACES, T_FIND, T_IMAGE, T_LOAD_NOW, T_COPY, T_SCREEN, T_LOAD, T_COUNT };
+enum { T_BASE, T_READ, T_ASKED, T_ARRIVED, T_FRAME, T_PORTRAIT, T_REDRAWS, T_REDRAW_LATER, T_CANCELLED, T_STREAMS, T_SURFACES, T_FIND, T_IMAGE, T_LOAD_NOW, T_COPY, T_SCREEN, T_LOAD, T_DONE, T_COMPLETED, T_DECODE, T_FREED, T_BYTES, T_COUNT };
 static const WtTarget targets[T_COUNT] = {
     {"hxd.res.TextureStream.loadBaseMips", 0x17e854628601761full}, // op 7: not a forced full load; op 30: the small mips only
     {"sys.io.FileInput.readBytes", 0x56e766516a52d47dull},          // op 17: r5 = file_read(r9, r11, r2, r3); may return less than r3
@@ -24,6 +24,11 @@ static const WtTarget targets[T_COUNT] = {
     {"h3d.pass.$Copy.run", 0},                                     // calls go first and before each return, here and below
     {"h3d.pass.ScreenFx.render", 0},
     {"hxd.res.TextureStream.load", 0x10486f635229e40full}, // op 6: no mips and not forced; op 22: the placeholder
+    {"hxd.res.TextureStream.~startRead.0", 0xb756dbb213de1473ull}, // op 48: r2, the stream, has r7 bytes in r4
+    {"hxd.res.$TextureStream.processCompleted", 0x8c494ced0f7b4dd1ull}, // op 16: the stream at r1 of r2 is next; op 40: the end
+    {"hxd.res.$Image.decodePNG", 0xe78a234dd0b82bd9ull}, // op 54: r1 x r2 of r9 bytes, fmt's format r6; op 76: r11 as Pixels
+    {"hxd.res.$TextureStream.freeBuffer", 0}, // a call goes first
+    {"haxe.io.$Bytes.__constructor__", 0},    // called as is
 };
 
 enum { ASK = 7, SMALL_MIPS = 30, FILE_READ = 17, R_LEN = 3 };
@@ -37,6 +42,90 @@ static int placeholders(HlCode *c, HlEdit *e, int target, int later, int tbool) 
     const HlOp ask[] = {wt_op(OCall0, 2, rlater, later), wt_op(OJTrue, 2, rlater, PLACEHOLDER)};
     hl_fun_insert(f, WHOLE, ask, 2);
     int failed = hl_edit_replace(e, target, f);
+    hl_fun_free(f);
+    return failed;
+}
+
+// PNGs are decoded on a thread (unpack.c): told of when they are read and when their bytes are given back. What was read is still
+// uploaded in its order: one not decoded yet ends the turn.
+static int unpacked(HlCode *c, HlEdit *e, const int *fn, int tvoid, int tbool, int ti32) {
+    if (!wt_signature(c, fn[T_FREED], "(haxe.io.Bytes)->void") || !wt_signature(c, fn[T_BYTES], "(haxe.io.Bytes,bytes,i32)->void")) return -1;
+    int tbytes = hl_find_type(c, HBYTES, NULL), t_read = wt_fun_type(c, 2, tbytes, ti32, tvoid), t_ready = wt_fun_type(c, 1, tbytes, -1, tbool);
+    int t_format = wt_fun_type(c, 1, ti32, -1, tvoid), t_take = wt_fun_type(c, 2, tbytes, ti32, tbytes), t_gone = wt_fun_type(c, 1, tbytes, -1, tvoid);
+    if (t_read < 0 || t_ready < 0 || t_format < 0 || t_take < 0 || t_gone < 0) return wt_log("  a native's type is not in this build"), -1;
+    int b = hl_type_field(c, hl_find_type(c, HOBJ, "haxe.io.Bytes"), "b");
+
+    enum { R_STREAM = 2, R_BYTES = 4, R_SIZE = 7, READ = 48 };
+    HlFun *f = hl_fun_decode(c, fn[T_DONE]);
+    if (!f) return -1;
+    int image = hl_type_field(c, f->regs[R_STREAM], "image"), timage = hl_field_type(c, f->regs[R_STREAM], image);
+    int format = hl_type_field(c, timage, "texFormat");
+    int rimage = f->nregs, rformat = rimage + 1, rindex = rimage + 2, rptr = rimage + 3, rvoid = rimage + 4;
+    f->regs[rimage] = timage, f->regs[rformat] = hl_field_type(c, timage, format), f->regs[rindex] = ti32, f->regs[rptr] = tbytes, f->regs[rvoid] = tvoid;
+    f->nregs += 5;
+    const HlOp tell[] = {
+        wt_op(OField, 3, rimage, R_STREAM, image),
+        wt_op(ONullCheck, 1, rimage),
+        wt_op(OField, 3, rformat, rimage, format),
+        wt_op(ONullCheck, 1, rformat),
+        wt_op(OEnumIndex, 2, rindex, rformat),
+        wt_op(OCall1, 3, rvoid, hl_edit_native(e, "wtfix", "image_format", t_format), rindex),
+        wt_op(OField, 3, rptr, R_BYTES, b),
+        wt_op(OCall2, 4, rvoid, hl_edit_native(e, "wtfix", "image_read", t_read), rptr, R_SIZE),
+    };
+    hl_fun_insert(f, READ, tell, sizeof tell / sizeof tell[0]);
+    int failed = hl_edit_replace(e, fn[T_DONE], f);
+    hl_fun_free(f);
+    if (failed || !(f = hl_fun_decode(c, fn[T_COMPLETED]))) return -1;
+
+    enum { R_AT = 1, R_LIST = 2, R_ANY = 5, R_NEXT = 7, R_ARRAY = 8, NEXT = 16, END = 40 };
+    int done = hl_type_field(c, f->regs[R_NEXT], "completedBytes"), rbytes = f->nregs, rready = rbytes + 2;
+    rptr = rbytes + 1;
+    f->regs[rbytes] = hl_field_type(c, f->regs[R_NEXT], done), f->regs[rptr] = tbytes, f->regs[rready] = tbool, f->nregs += 3;
+    const HlOp wait[] = {
+        wt_op(OField, 3, R_ARRAY, R_LIST, hl_type_field(c, f->regs[R_LIST], "array")),
+        wt_op(OGetArray, 3, R_ANY, R_ARRAY, R_AT),
+        wt_op(OUnsafeCast, 2, R_NEXT, R_ANY),
+        wt_op(ONullCheck, 1, R_NEXT),
+        wt_op(OField, 3, rbytes, R_NEXT, done),
+        wt_op(ONullCheck, 1, rbytes),
+        wt_op(OField, 3, rptr, rbytes, b),
+        wt_op(OCall1, 3, rready, hl_edit_native(e, "wtfix", "image_ready", t_ready), rptr),
+        wt_op(OJFalse, 2, rready, END),
+    };
+    hl_fun_insert(f, NEXT, wait, sizeof wait / sizeof wait[0]);
+    failed = hl_edit_replace(e, fn[T_COMPLETED], f);
+    hl_fun_free(f);
+    if (failed || !(f = hl_fun_decode(c, fn[T_FREED]))) return -1;
+
+    rptr = f->nregs, rvoid = rptr + 1;
+    f->regs[rptr] = tbytes, f->regs[rvoid] = tvoid, f->nregs += 2;
+    const HlOp gone[] = {
+        wt_op(ONullCheck, 1, 0),
+        wt_op(OField, 3, rptr, 0, b),
+        wt_op(OCall1, 3, rvoid, hl_edit_native(e, "wtfix", "image_gone", t_gone), rptr),
+    };
+    hl_fun_insert(f, 0, gone, sizeof gone / sizeof gone[0]);
+    failed = hl_edit_replace(e, fn[T_FREED], f);
+    hl_fun_free(f);
+    if (failed || !(f = hl_fun_decode(c, fn[T_DECODE]))) return -1;
+
+    enum { R_FORMAT = 6, R_PIXEL = 9, R_TOTAL = 10, R_OUT = 11, ALLOC = 54, PIXELS = 76 };
+    int rtaken = f->nregs;
+    rptr = rtaken + 1, rvoid = rtaken + 2;
+    f->regs[rtaken] = f->regs[rptr] = tbytes, f->regs[rvoid] = tvoid, f->nregs += 3;
+    const HlOp take[] = {
+        wt_op(ONullCheck, 1, 0),
+        wt_op(OField, 3, rptr, 0, b),
+        wt_op(OCall2, 4, rtaken, hl_edit_native(e, "wtfix", "image_take", t_take), rptr, R_FORMAT),
+        wt_op(OJNull, 2, rtaken, ALLOC),
+        wt_op(OMul, 3, R_TOTAL, 1, 2),
+        wt_op(OMul, 3, R_TOTAL, R_TOTAL, R_PIXEL),
+        wt_op(ONew, 1, R_OUT),
+        wt_op(OCall3, 5, rvoid, wt_findex(c, fn[T_BYTES]), R_OUT, rtaken, R_TOTAL),
+        wt_op(OJAlways, 1, PIXELS),
+    };
+    failed = hl_fun_insert_entry(f, ALLOC, take, sizeof take / sizeof take[0]) || hl_edit_replace(e, fn[T_DECODE], f);
     hl_fun_free(f);
     return failed;
 }
@@ -204,7 +293,7 @@ static int apply(HlCode *c, HlEdit *e, const int *fn) {
              call_first(c, e, fn[T_CANCELLED], cancelled, tvoid, tdyn) || surfaces(c, e, fn) ||
              empty_slots(c, e, fn[T_STREAMS], tvoid, ti32) ||
              placeholders(c, e, fn[T_LOAD], hl_edit_native(e, "wtfix", "tex_later", t_async), tbool) ||
-             portraits(c, e, fn, t_void, t_async, t_step, tvoid, tbool, ti32);
+             unpacked(c, e, fn, tvoid, tbool, ti32) || portraits(c, e, fn, t_void, t_async, t_step, tvoid, tbool, ti32);
     for (int k = T_COPY; k <= T_SCREEN && !failed; k++) failed = whole_inside(c, e, fn[k], whole, ti32, tvoid);
     return failed ? -1 : 0;
 }

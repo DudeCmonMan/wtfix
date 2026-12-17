@@ -57,7 +57,11 @@ static double number(const char *section, const char *key, double fallback) {
 
 int wt_gc_install(float normal_threshold, float load_threshold);
 int wt_gc_installed(void);
-static int native_ready(const char *feature) { return !strcmp(feature, "gc") && wt_gc_installed(); }
+int wt_gcmark_install(double search_from, int search_threads, int recheck_threads);
+int wt_gcmark_installed(void);
+static int native_ready(const char *feature) {
+    return (!strcmp(feature, "gc") && wt_gc_installed()) || (!strcmp(feature, "gcmark") && wt_gcmark_installed());
+}
 
 uint64_t wt_cpu_pin(const char *die);
 
@@ -80,6 +84,8 @@ __declspec(dllexport) int wtfix_patch_boot(const unsigned char *in, size_t size,
     char die_text[3 * 64] = "";
     WideCharToMultiByte(CP_UTF8, 0, die, -1, die_text, sizeof die_text, NULL, NULL);
     wt_cpu_pin(die_text);
+    if (enabled("gcmark"))
+        wt_gcmark_install(decimal("gc", "search_from", 0.15f), setting("gc", "search_threads", 4), setting("gc", "recheck_threads", 4));
     if (enabled("gcload")) wt_gc_install(decimal("gc", "threshold", 0.2f), decimal("gc", "load_threshold", 0.5f));
     if (enabled("consts")) wt_read_consts(ini);
     wt_live_load(ini);

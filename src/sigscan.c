@@ -64,6 +64,12 @@ unsigned char *wt_rip_target(const unsigned char *disp, const unsigned char *end
     return (unsigned char *)end + d;
 }
 
+int wt_rip_set(unsigned char *disp, const void *target) {
+    long long d = (const unsigned char *)target - (disp + 4);
+    int32_t d32 = (int32_t)d;
+    return d == d32 ? wt_write(disp, &d32, 4) : -1;
+}
+
 int wt_write(void *at, const void *bytes, size_t n) {
     DWORD old;
     if (!VirtualProtect(at, n, PAGE_EXECUTE_READWRITE, &old)) return -1;
@@ -80,9 +86,11 @@ unsigned char *wt_section_slack(HMODULE module, const char *name, size_t size) {
     size_t page = nt->OptionalHeader.SectionAlignment;
     size_t used = (s->Misc.VirtualSize + 15) & ~(size_t)15;
     size_t mapped = (s->Misc.VirtualSize + page - 1) / page * page;
-    if (used + size > mapped) return NULL;
-    unsigned char *p = (unsigned char *)module + s->VirtualAddress + used;
-    for (size_t i = 0; i < size; i++)
-        if (p[i]) return NULL;
-    return p;
+    unsigned char *start = (unsigned char *)module + s->VirtualAddress;
+    for (; used + size <= mapped; used += 16) {
+        size_t i = 0;
+        while (i < size && !start[used + i]) i++;
+        if (i == size) return start + used;
+    }
+    return NULL;
 }

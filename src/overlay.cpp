@@ -12,7 +12,9 @@
 #include "filecache.h"
 #include "modelstream.h"
 
-extern "C" void wt_log(const char *format, ...);
+extern "C" {
+#include "fix.h"
+}
 extern "C" int wt_shadow_stats(char *out, int size);
 extern "C" int wt_fxlook_stats(char *out, int size);
 extern "C" int wt_skin_stats(char *out, int size);
@@ -377,6 +379,7 @@ static void draw(IDXGISwapChain *chain) {
     ImGui_ImplWin32_NewFrame();
     ImGui::NewFrame();
     if (shown) panel();
+    if (shown && wt_extend.panel) wt_extend.panel();
     if (offer) offer_window();
     ImGui::Render();
     ID3D11RenderTargetView *old_target = NULL;

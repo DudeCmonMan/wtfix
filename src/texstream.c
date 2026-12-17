@@ -4,6 +4,7 @@
 #include "live.h"
 #include "modelstream.h"
 #include "texstream.h"
+#include "unpack.h"
 
 #define HL_PRIM(name) \
     __declspec(dllexport) void *hlp_##name(const char **sign) { *sign = NULL; return (void *)name; }
@@ -28,6 +29,7 @@ static bool redrawing, stays;
 static void tex_frame(void) {
     whole = 0, redrawing = false, wt_frame_over(); // one that threw never stepped back
     main_thread = GetCurrentThreadId();
+    wt_unpack_frame();
 }
 HL_PRIM(tex_frame)
 
@@ -104,8 +106,9 @@ HL_PRIM(portrait_one)
 
 // A hard disk does one read at a time: the streaming thread's go in pieces, after the main thread's and models'.
 __declspec(dllimport) void hl_blocking(bool b);
+enum { QUIET_US = 20000 };
 static volatile LONG main_reads;
-static volatile LONG64 main_read_end;
+static volatile LONG64 main_read_end, other_read;
 
 static LONG64 now_us(void) {
     static LARGE_INTEGER hz;
@@ -116,7 +119,7 @@ static LONG64 now_us(void) {
 }
 
 static int read_turn(int len) {
-    enum { PIECE = 1 << 20, QUIET_US = 20000, LONGEST_US = 250000 };
+    enum { PIECE = 1 << 20, LONGEST_US = 250000 };
     if (!main_thread || wt_live[LIVE_TEX_STREAM].value < 0.5) return len;
     if (GetCurrentThreadId() == main_thread) {
         main_reads = 1;
@@ -125,16 +128,25 @@ static int read_turn(int len) {
     hl_blocking(true);
     for (LONG64 from = now_us(), t = from; (main_reads || wt_models_reading() || t - main_read_end < QUIET_US) && t - from < LONGEST_US; t = now_us()) Sleep(1);
     hl_blocking(false);
+    other_read = now_us();
     return len < PIECE ? len : PIECE;
 }
 HL_PRIM(read_turn)
 
 static void read_over(void) {
-    if (GetCurrentThreadId() != main_thread) return;
+    if (GetCurrentThreadId() != main_thread) {
+        other_read = now_us();
+        return;
+    }
     main_read_end = now_us();
     main_reads = 0;
 }
 HL_PRIM(read_over)
+
+bool wt_reads_quiet(void) {
+    LONG64 t = now_us();
+    return !main_reads && t - main_read_end >= QUIET_US && t - other_read >= QUIET_US;
+}
 
 static void stream_lost(int at, int of) {
     static int times;

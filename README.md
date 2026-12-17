@@ -5,9 +5,12 @@ changed.
 
 - NVIDIA DLSS or AMD FSR 3.1 (anti-aliasing or upscaling) in place of the game's TAA, with motion vectors.
 - Faster frames: the main render pass drawn with worker threads, cached battle shadows, prop culling, skin joints in
-  C, fewer GC collections while loading.
+  C.
 - Less stutter, and much shorter loads from a hard disk: small game files come from a cache, and textures and models
-  stream in, a moment late at times, instead of stopping the game.
+  stream in, a moment late at times, instead of stopping the game. Streamed images are decoded and the shader list is
+  saved on other threads, and windows no longer rebuild the inventory panel beside them.
+- Short garbage collections: the search for what is still in use runs on background threads while you play, so
+  collections while you play stop the game for a few milliseconds instead of tens; fewer collections while loading.
 - Battle camera, HUD and save-list fixes, an optional frame rate cap, and an in-game settings panel (`Insert`).
 
 ## Install

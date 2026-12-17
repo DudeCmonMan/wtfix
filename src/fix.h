@@ -31,6 +31,7 @@ typedef struct {
     int nlate;
     void (*boot)(void);
     void (*patched)(const unsigned char *code, size_t size);
+    void (*panel)(void);
 } WtExtend;
 extern WtExtend wt_extend;
 
