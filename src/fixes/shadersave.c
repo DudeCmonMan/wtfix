@@ -6,11 +6,17 @@
 
 enum { T_DIRTY, T_SAVE, T_WRITE, T_COPY, T_COUNT };
 static const WtTarget targets[T_COUNT] = {
-    {"hxsl.CacheFile2.set_isDirty", 0x9f56172a417c0a66ull},    // op 9: what the timer calls
-    {"hxsl.CacheFile2.saveIfModified", 0xafd561532212482cull}, // copied. op 4: _save
-    {"hxsl.CacheFile2._save", 0x7a216000e5ee1b08ull},          // copied. op 285: the file r3, its bytes r56
-    {"hl.types.ArrayObj.copy", 0},                             // called as is
+    {"hxsl.CacheFile2.set_isDirty", 0x9f56172a417c0a66ull, "(hxsl.CacheFile2,bool)->bool"},
+    {"hxsl.CacheFile2.saveIfModified", 0xafd561532212482cull, "(hxsl.CacheFile2)->void"}, // copied
+    {"hxsl.CacheFile2._save", 0x7a216000e5ee1b08ull}, // copied, run whole on the thread. op 285: the file r3, its bytes r56
+    {"hl.types.ArrayObj.copy", 0},                    // called as is
 };
+
+static const WtPat timer[] = {
+    {OInstanceClosure, "hxsl.CacheFile2.saveIfModified", "C_"}, // what the timer calls
+    {OCall2, "haxe.$Timer.delay", "_C_", 1},
+};
+static const WtPat saves[] = {{OCall1, "hxsl.CacheFile2._save"}};
 
 // _save, its file written whole or not at all.
 static int written(HlCode *c, HlEdit *e, const int *fn) {
@@ -69,13 +75,14 @@ static int apply(HlCode *c, HlEdit *e, const int *fn) {
     ops[n++] = wt_op(ORet, 1, VOID);
 
     HlFun *save = hl_fun_decode(c, fn[T_SAVE]), *dirty = hl_fun_decode(c, fn[T_DIRTY]);
-    int failed = !save || !dirty || !wt_expect(c, save, 4, OCall1, "hxsl.CacheFile2._save") ||
-                 !wt_expect(c, dirty, 9, OInstanceClosure, "hxsl.CacheFile2.saveIfModified");
+    WtFound s, d;
+    int failed = !save || !dirty || wt_match(c, save, saves, 1, &s, "the save") ||
+                 wt_match(c, dirty, timer, 2, &d, "what the timer calls");
     if (!failed) {
-        HlFun *behind = hl_fun_new(save->type, NREGS, regs, ops, n, save->files[0], save->lines[0]);
-        save->ops[4].a[1] = hl_edit_add(e, behind);
-        dirty->ops[9].a[1] = hl_edit_add(e, save);
-        failed = save->ops[4].a[1] < 0 || dirty->ops[9].a[1] < 0 || hl_edit_replace(e, fn[T_DIRTY], dirty);
+        HlFun *behind = hl_fun_new(c->functions[fn[T_WRITE]].type, NREGS, regs, ops, n, save->files[0], save->lines[0]);
+        save->ops[s.at[0]].a[1] = hl_edit_add(e, behind);
+        dirty->ops[d.at[0]].a[1] = hl_edit_add(e, save);
+        failed = save->ops[s.at[0]].a[1] < 0 || dirty->ops[d.at[0]].a[1] < 0 || hl_edit_replace(e, fn[T_DIRTY], dirty);
         hl_fun_free(behind);
     }
     hl_fun_free(save), hl_fun_free(dirty);

@@ -45,7 +45,7 @@ static int pass(const unsigned char *in, size_t size, int late, WtEnabled enable
             wt_log("%s: off in wtfix.ini", fix->name);
             continue;
         }
-        int fn[fix->ntargets], ok = 1;
+        int fn[fix->ntargets], ok = 1, changed = 0;
         for (int t = 0; t < fix->ntargets; t++) {
             fn[t] = hl_find_function(&c, fix->targets[t].name);
             if (fn[t] < 0) {
@@ -53,13 +53,23 @@ static int pass(const unsigned char *in, size_t size, int late, WtEnabled enable
                 ok = 0;
                 break;
             }
-            uint64_t shape = hl_shape(&c, fn[t]);
-            if (fix->targets[t].shape && shape != fix->targets[t].shape) {
-                wt_log("%s: OFF, %s changed in this build (shape %016llx, fix written for %016llx)", fix->name,
-                       fix->targets[t].name, (unsigned long long)shape, (unsigned long long)fix->targets[t].shape);
+            if (fix->targets[t].type && !wt_signature(&c, fn[t], fix->targets[t].type)) {
+                wt_log("%s: OFF, %s is not of the type it was written for", fix->name, fix->targets[t].name);
                 ok = 0;
                 break;
             }
+            uint64_t shape = hl_shape(&c, fn[t]);
+            if (!fix->targets[t].shape || shape == fix->targets[t].shape) continue;
+            if (fix->targets[t].type) {
+                wt_log("  %s changed in this build (shape %016llx, fix written for %016llx)", fix->targets[t].name,
+                       (unsigned long long)shape, (unsigned long long)fix->targets[t].shape);
+                changed = 1;
+                continue;
+            }
+            wt_log("%s: OFF, %s changed in this build (shape %016llx, fix written for %016llx)", fix->name,
+                   fix->targets[t].name, (unsigned long long)shape, (unsigned long long)fix->targets[t].shape);
+            ok = 0;
+            break;
         }
         if (!ok) continue;
         int mark = hl_edit_mark(e);
@@ -68,7 +78,7 @@ static int pass(const unsigned char *in, size_t size, int late, WtEnabled enable
             wt_log("%s: OFF, could not be applied", fix->name);
             continue;
         }
-        wt_log("%s: on (%s)", fix->name, fix->summary);
+        wt_log("%s: on (%s)%s", fix->name, fix->summary, changed ? ", found in changed code: test it" : "");
         applied++;
     }
     if (!applied) {

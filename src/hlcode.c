@@ -251,7 +251,7 @@ static int read_function(Rd *r, HlCode *c, HlFunction *f, HlOp *scratch) {
     for (int i = 0; i < f->nregs; i++) f->regs[i] = rd_uindex(r);
     f->ops_at = r->pos;
     for (int i = 0; i < f->nops; i++)
-        if (decode_op(r, scratch)) return fail(c, "bad op %d in function %d at 0x%zx", i, f->findex, r->pos);
+        if (decode_op(r, scratch)) return fail(c, "bad op %d in function %d", i, f->findex);
     if (c->version >= 7) rd_uindex(r); // local name
     if (c->hasdebug) {
         read_debug(r, f->nops, NULL, NULL);
@@ -336,88 +336,84 @@ static void resolve_names(HlCode *c, HlOp *op) {
     free(scanned);
 }
 
-int hl_read(HlCode *c, const unsigned char *data, size_t size) {
-    memset(c, 0, sizeof *c);
-    c->data = data;
-    c->size = size;
-    Rd r = {data, 0, size, 0};
+static int read_code(HlCode *c, const unsigned char *data, size_t size, Rd *r) {
     if (size < 4 || memcmp(data, "HLB", 3)) return fail(c, "not HashLink bytecode");
-    r.pos = 3;
-    c->version = rbyte(&r);
+    r->pos = 3;
+    c->version = rbyte(r);
     if (c->version < 4 || c->version > 7) return fail(c, "unsupported bytecode version %d", c->version);
     if (c->version >= 7) {
-        int file_size = ri32(&r);
-        r.pos += 16; // build id
+        int file_size = ri32(r);
+        r->pos += 16; // build id
         if ((size_t)file_size != size) return fail(c, "header says %d bytes, file has %zu", file_size, size);
     }
-    c->flags = rd_uindex(&r);
+    c->flags = rd_uindex(r);
     c->hasdebug = c->flags & 1;
-    c->nints = rd_uindex(&r);
-    c->nfloats = rd_uindex(&r);
-    c->nstrings = rd_uindex(&r);
-    c->nbytes = c->version >= 5 ? rd_uindex(&r) : 0;
-    c->ntypes = rd_uindex(&r);
-    c->nglobals = rd_uindex(&r);
-    c->nnatives = rd_uindex(&r);
-    c->nfunctions = rd_uindex(&r);
-    c->nconstants = c->version >= 4 ? rd_uindex(&r) : 0;
-    c->entrypoint = rd_uindex(&r);
-    if (r.err) return fail(c, "truncated header");
-    c->at[HL_AT_INTS] = r.pos;
-    r.pos += 4 * (size_t)c->nints;
-    c->at[HL_AT_FLOATS] = r.pos;
-    r.pos += 8 * (size_t)c->nfloats;
-    c->at[HL_AT_STRINGS] = r.pos;
-    if (r.pos > size) return fail(c, "truncated constants");
-    if (read_strings(&r, c, c->nstrings, &c->strings, &c->at[HL_AT_STRING_DATA], &c->at[HL_AT_STRING_LENS])) return -1;
-    c->at[HL_AT_STRINGS_END] = r.pos;
+    c->nints = rd_uindex(r);
+    c->nfloats = rd_uindex(r);
+    c->nstrings = rd_uindex(r);
+    c->nbytes = c->version >= 5 ? rd_uindex(r) : 0;
+    c->ntypes = rd_uindex(r);
+    c->nglobals = rd_uindex(r);
+    c->nnatives = rd_uindex(r);
+    c->nfunctions = rd_uindex(r);
+    c->nconstants = c->version >= 4 ? rd_uindex(r) : 0;
+    c->entrypoint = rd_uindex(r);
+    if (r->err) return fail(c, "truncated header");
+    c->at[HL_AT_INTS] = r->pos;
+    r->pos += 4 * (size_t)c->nints;
+    c->at[HL_AT_FLOATS] = r->pos;
+    r->pos += 8 * (size_t)c->nfloats;
+    c->at[HL_AT_STRINGS] = r->pos;
+    if (r->pos > size) return fail(c, "truncated constants");
+    if (read_strings(r, c, c->nstrings, &c->strings, &c->at[HL_AT_STRING_DATA], &c->at[HL_AT_STRING_LENS])) return -1;
+    c->at[HL_AT_STRINGS_END] = r->pos;
     if (c->version >= 5) {
-        int n = ri32(&r);
-        r.pos += n;
-        for (int i = 0; i < c->nbytes; i++) rd_uindex(&r);
+        int n = ri32(r);
+        r->pos += n;
+        for (int i = 0; i < c->nbytes; i++) rd_uindex(r);
     }
-    c->at[HL_AT_DEBUGFILES] = r.pos;
+    c->at[HL_AT_DEBUGFILES] = r->pos;
     if (c->hasdebug) {
         HlStr *files;
-        c->ndebugfiles = rd_uindex(&r);
-        if (read_strings(&r, c, c->ndebugfiles, &files, NULL, NULL)) return -1;
+        c->ndebugfiles = rd_uindex(r);
+        if (read_strings(r, c, c->ndebugfiles, &files, NULL, NULL)) return -1;
         free(files);
     }
-    c->at[HL_AT_TYPES] = r.pos;
+    c->at[HL_AT_TYPES] = r->pos;
     c->types = (HlType *)calloc(c->ntypes, sizeof(HlType));
     for (int i = 0; i < c->ntypes; i++)
-        if (read_type(&r, c, &c->types[i])) return -1;
-    c->at[HL_AT_GLOBALS] = r.pos;
+        if (read_type(r, c, &c->types[i])) return -1;
+    c->at[HL_AT_GLOBALS] = r->pos;
     c->globals = ints_alloc(c->nglobals);
-    for (int i = 0; i < c->nglobals; i++) c->globals[i] = rd_uindex(&r);
-    c->at[HL_AT_NATIVES] = r.pos;
+    for (int i = 0; i < c->nglobals; i++) c->globals[i] = rd_uindex(r);
+    c->at[HL_AT_NATIVES] = r->pos;
     c->natives = (HlNative *)calloc(c->nnatives > 0 ? c->nnatives : 1, sizeof(HlNative));
     for (int i = 0; i < c->nnatives; i++) {
         HlNative *n = &c->natives[i];
-        n->lib = rd_index(&r);
-        n->name = rd_index(&r);
-        n->type = rd_uindex(&r);
-        n->findex = rd_uindex(&r);
+        n->lib = rd_index(r);
+        n->name = rd_index(r);
+        n->type = rd_uindex(r);
+        n->findex = rd_uindex(r);
     }
-    if (r.err) return fail(c, "truncated natives");
-    c->at[HL_AT_FUNCTIONS] = r.pos;
+    if (r->err) return fail(c, "truncated natives");
+    c->at[HL_AT_FUNCTIONS] = r->pos;
     HlOp *scratch = (HlOp *)malloc(sizeof(HlOp));
     c->functions = (HlFunction *)calloc(c->nfunctions, sizeof(HlFunction));
     for (int i = 0; i < c->nfunctions; i++)
-        if (read_function(&r, c, &c->functions[i], scratch)) return free(scratch), -1;
-    c->at[HL_AT_CONSTANTS] = r.pos;
+        if (read_function(r, c, &c->functions[i], scratch)) return free(scratch), -1;
+    c->at[HL_AT_CONSTANTS] = r->pos;
     c->const_global = ints_alloc(c->nconstants);
     c->const_nfields = ints_alloc(c->nconstants);
     c->const_fields = (int **)calloc(c->nconstants > 0 ? c->nconstants : 1, sizeof(int *));
     for (int i = 0; i < c->nconstants; i++) {
-        c->const_global[i] = rd_uindex(&r);
-        int n = c->const_nfields[i] = rd_uindex(&r);
-        if (r.err) break;
+        c->const_global[i] = rd_uindex(r);
+        int n = c->const_nfields[i] = rd_uindex(r);
+        if (r->err) break;
         c->const_fields[i] = ints_alloc(n);
-        for (int j = 0; j < n; j++) c->const_fields[i][j] = rd_uindex(&r);
+        for (int j = 0; j < n; j++) c->const_fields[i][j] = rd_uindex(r);
     }
-    if (r.err) return free(scratch), fail(c, "truncated constants");
-    if (r.pos != size) return free(scratch), fail(c, "%zu trailing bytes", size - r.pos);
+    if (r->err) return free(scratch), fail(c, "truncated constants");
+    if (r->pos != size) return free(scratch), fail(c, "%zu trailing bytes", size - r->pos);
 
     c->nfindex = c->nfunctions + c->nnatives;
     c->by_findex = ints_alloc(c->nfindex);
@@ -451,6 +447,22 @@ int hl_read(HlCode *c, const unsigned char *data, size_t size) {
     resolve_names(c, scratch);
     free(scratch);
     return 0;
+}
+
+// A failure says where reading stopped: the byte and the section it was in.
+int hl_read(HlCode *c, const unsigned char *data, size_t size) {
+    static const char *const sections[HL_AT_COUNT] = {"ints", "floats", "strings", "string data", "string lengths",
+        "bytes", "debug files", "types", "globals", "natives", "functions", "constants"};
+    memset(c, 0, sizeof *c);
+    c->data = data;
+    c->size = size;
+    Rd r = {data, 0, size, 0};
+    if (!read_code(c, data, size, &r)) return 0;
+    int s = HL_AT_COUNT - 1;
+    while (s >= 0 && !c->at[s]) s--;
+    size_t n = strlen(c->error);
+    snprintf(c->error + n, sizeof c->error - n, " (byte 0x%zx, in the %s)", r.pos, s < 0 ? "header" : sections[s]);
+    return -1;
 }
 
 void hl_free(HlCode *c) {
@@ -651,8 +663,8 @@ static void global_text(Sb *b, HlCode *c, int g) {
     }
 }
 
-// A field or method by name, not by index, which moves when a class gains a member.
-static void member_text(Sb *b, const HlCode *c, int type, int fid, int method) {
+// The name string of a field or method, or -1.
+static int member_name(const HlCode *c, int type, int fid, int method) {
     const HlType *t = &c->types[type];
     int name = -1, ftype;
     if ((t->kind == HOBJ || t->kind == HSTRUCT) && method) {
@@ -664,6 +676,12 @@ static void member_text(Sb *b, const HlCode *c, int type, int fid, int method) {
     } else if (t->kind == HVIRTUAL && fid < t->nfields) {
         name = t->fields[2 * fid];
     }
+    return name;
+}
+
+// A field or method by name, not by index, which moves when a class gains a member.
+static void member_text(Sb *b, const HlCode *c, int type, int fid, int method) {
+    int name = member_name(c, type, fid, method);
     if (name < 0) {
         sb_fmt(b, " #%d", fid);
         return;
@@ -797,6 +815,118 @@ uint64_t hl_shape(HlCode *c, int function) {
     for (size_t i = 0; i < b.len; i++) h = (h ^ (unsigned char)b.p[i]) * 0x100000001B3ull;
     free(b.p);
     return h;
+}
+
+// The VM's opcodes.h marks some indices and flags as registers, and RefOffset's third register as a constant.
+int hl_op_regs(const HlOp *o, int *regs) {
+    const int *a = o->a;
+    int n = 0;
+    switch (o->op) {
+    case OJAlways: case OLabel: case OEndTrap: case OAssert: case ONop: case OAsm: case OCatch:
+        return 0;
+    case OInt: case OFloat: case OBool: case OBytes: case OString: case ONull: case OIncr: case ODecr: case OCall0:
+    case OStaticClosure: case OGetGlobal: case OGetThis: case OJTrue: case OJFalse: case OJNull: case OJNotNull:
+    case ORet: case OThrow: case ORethrow: case OSwitch: case ONullCheck: case OTrap: case ONew: case OType:
+    case OEnumAlloc: case OPrefetch:
+        regs[n++] = a[0];
+        return n;
+    case OSetGlobal: case OSetThis:
+        regs[n++] = a[1];
+        return n;
+    case OInstanceClosure: case OSetField: case ODynSet: case OSetEnumField:
+        regs[n++] = a[0], regs[n++] = a[2];
+        return n;
+    case OCall1: case OCall2: case OCall3: case OCall4:
+        regs[n++] = a[0];
+        for (int i = 2; i < o->n; i++) regs[n++] = a[i];
+        return n;
+    case OCallN: case OCallMethod: case OCallThis: case OMakeEnum:
+        regs[n++] = a[0];
+        for (int i = 3; i < o->n; i++) regs[n++] = a[i];
+        return n;
+    case OCallClosure:
+        regs[n++] = a[0], regs[n++] = a[1];
+        for (int i = 3; i < o->n; i++) regs[n++] = a[i];
+        return n;
+    case OVirtualClosure: case OField: case ODynGet: case OEnumField: case OEnumIndex:
+        regs[n++] = a[0], regs[n++] = a[1];
+        return n;
+    case OJSLt: case OJSGte: case OJSGt: case OJSLte: case OJULt: case OJUGte: case OJNotLt: case OJNotGte: case OJEq:
+    case OJNotEq:
+        regs[n++] = a[0], regs[n++] = a[1];
+        return n;
+    default: // Mov, arithmetic, conversions, memory and array access, refs: every operand
+        for (int i = 0; i < o->n; i++) regs[n++] = a[i];
+        return n;
+    }
+}
+
+int hl_op_writes(const HlOp *o) {
+    switch (o->op) {
+    case OSetGlobal: case OSetField: case OSetThis: case ODynSet: case OJTrue: case OJFalse: case OJNull: case OJNotNull:
+    case OJSLt: case OJSGte: case OJSGt: case OJSLte: case OJULt: case OJUGte: case OJNotLt: case OJNotGte: case OJEq:
+    case OJNotEq: case OJAlways: case OLabel: case ORet: case OThrow: case ORethrow: case OSwitch: case ONullCheck:
+    case OEndTrap: case OSetI8: case OSetI16: case OSetMem: case OSetArray: case OSetref: case OSetEnumField:
+    case OAssert: case ONop: case OPrefetch: case OAsm: case OCatch:
+        return -1;
+    default: // a Trap's register takes the exception at its handler
+        return o->a[0];
+    }
+}
+
+const char *hl_op_name(HlCode *c, const int *regs, const HlOp *o, char *buf, size_t size) { // regs: their types
+    const int *a = o->a;
+    int name = -1;
+    Sb b = {0};
+    buf[0] = 0;
+    switch (o->op) {
+    case OCall0: case OCall1: case OCall2: case OCall3: case OCall4: case OCallN: case OStaticClosure:
+    case OInstanceClosure:
+        return hl_function_name(c, a[1], 0, buf, size);
+    case OCallMethod: name = member_name(c, regs[a[3]], a[1], 1); break;
+    case OCallThis: name = member_name(c, regs[0], a[1], 1); break;
+    case OVirtualClosure: name = member_name(c, regs[a[1]], a[2], 1); break;
+    case OField: name = member_name(c, regs[a[1]], a[2], 0); break;
+    case OSetField: name = member_name(c, regs[a[0]], a[1], 0); break;
+    case OGetThis: name = member_name(c, regs[0], a[1], 0); break;
+    case OSetThis: name = member_name(c, regs[0], a[0], 0); break;
+    case ODynGet: name = a[2]; break;
+    case ODynSet: name = a[1]; break;
+    case OString: name = a[1]; break;
+    case OGetGlobal:
+    case OSetGlobal: {
+        int g = a[o->op == OGetGlobal ? 1 : 0];
+        if (c->global_string[g] >= 0) {
+            sb_str(&b, "\"");
+            sb_add(&b, c->strings[c->global_string[g]].s, c->strings[c->global_string[g]].len);
+            sb_str(&b, "\"");
+        } else if (c->global_type[g] >= 0) {
+            const char *t = hl_type_name(c, c->global_type[g]);
+            sb_str(&b, t + (t[0] == '$'));
+        }
+        break;
+    }
+    case OInt: {
+        int v;
+        memcpy(&v, c->data + c->at[HL_AT_INTS] + 4 * (size_t)a[1], 4);
+        sb_fmt(&b, "%d", v);
+        break;
+    }
+    case OFloat: {
+        double v;
+        memcpy(&v, c->data + c->at[HL_AT_FLOATS] + 8 * (size_t)a[1], 8);
+        sb_fmt(&b, "%.17g", v);
+        break;
+    }
+    case OBool: sb_str(&b, a[1] ? "true" : "false"); break;
+    case OType: sb_str(&b, hl_type_name(c, a[1])); break;
+    case ONew: case OSafeCast: case OUnsafeCast: case OToDyn: case OToVirtual: sb_str(&b, hl_type_name(c, regs[a[0]])); break;
+    default: break;
+    }
+    if (name >= 0) snprintf(buf, size, "%.*s", c->strings[name].len, c->strings[name].s);
+    else if (b.len) snprintf(buf, size, "%.*s", (int)b.len, b.p);
+    free(b.p);
+    return buf;
 }
 
 // ---------------------------------------------------------------- functions in editable form

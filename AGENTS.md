@@ -21,7 +21,8 @@ repository is what gets published.
 2. **Build files only.** Sources, build and package scripts, `wtfix.ini`, licenses, CI, the privacy check, `README.md`
    and this file. No notes, measurements, tests, captures, development tools or binaries.
 3. **Independent of the game.** Nothing reads game files at build time: `libhl.dll` is linked by name from
-   `src/libhl.def`. Fixes find their targets by function name and shape at launch and turn themselves off on a mismatch.
+   `src/libhl.def`. Fixes find their targets at launch by function name, then by
+   the code's shape or by patterns of the ops they rely on (`wt_match`), and turn themselves off on a mismatch.
 4. **Comments minimal.** One line where possible; why, never what; no history, measurements, dates or references to
    notes. Variables get no comments.
 5. **No debug features.** No remote control or development plugins, bytecode dumps, test exports, tracing or periodic

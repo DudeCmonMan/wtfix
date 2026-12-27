@@ -2,12 +2,20 @@
 #include "../fix.h"
 
 static const WtTarget targets[] = {
-    {"hxd.$System.mainLoop", 0xc976e13cbbde2c3aull},
+    {"hxd.$System.mainLoop", 0xc976e13cbbde2c3aull, "()->void"},
+};
+
+// Its frame: the events read, later the frame presented.
+static const WtPat frame[] = {
+    {OCall1, "dx.$Loop.processEvents"},
+    {OCallMethod, "present", NULL, 1},
 };
 
 static int apply(HlCode *c, HlEdit *e, const int *fn) {
     int tvoid = hl_find_type(c, HVOID, NULL);
     HlFun *f = hl_fun_decode(c, fn[0]);
+    WtFound m;
+    if (wt_match(c, f, frame, 2, &m, "the frame")) return hl_fun_free(f), -1;
     int rvoid = f->nregs;
     f->regs[f->nregs++] = tvoid;
     HlOp wait = wt_op(OCall0, 2, rvoid, hl_edit_native(e, "wtfix", "frame_limit", wt_fun_type(c, 0, -1, -1, tvoid)));

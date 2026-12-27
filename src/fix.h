@@ -1,11 +1,16 @@
-// A fix names its targets by VM function name and shape; a missing or changed target turns the fix off.
+// A fix names its targets by VM function name; a missing one, or a changed one without a type, turns the fix off.
 #pragma once
 #include "hlcode.h"
 #include <wchar.h>
 
+// Targets and pattern lines leave out the fields they don't use, which are zero.
+#pragma GCC diagnostic ignored "-Wmissing-field-initializers"
+
 typedef struct {
     const char *name;
-    uint64_t shape; // 0: relies only on the name and type, not the code
+    uint64_t shape; // 0: the fix relies only on the function's name and type, not its code
+    // Given by a fix that finds its ops by pattern: the type must match, and another shape is only logged.
+    const char *type;
 } WtTarget;
 
 typedef struct {
@@ -63,6 +68,33 @@ int wt_boot_opengl(const unsigned char *boot, size_t size);
 
 HlOp wt_op(int op, int n, ...);
 int wt_expect(HlCode *c, const HlFun *f, int at, int op, const char *callee); // the op, and its callee if given
+
+// An op, what it names (NULL: any), its registers (NULL: any; '_' any one, a letter the same one on every line).
+typedef struct {
+    int op;
+    const char *name;
+    const char *regs;
+    int later; // 0: the very next op, which no jump lands on; 1: any op further on
+} WtPat;
+#define WT_PAT_LINES 32
+typedef struct {
+    int at[WT_PAT_LINES]; // each line's op
+    int reg[26];          // each letter's register, -1 if unused
+} WtFound;
+#define WT_REG(found, letter) ((found).reg[(letter) - 'A'])
+// The one place p fits, each letter holding one value on every path; 0, or -1 with the reason logged.
+int wt_match(HlCode *c, const HlFun *f, const WtPat *p, int n, WtFound *found, const char *what);
+// Whether every path into `to` comes through `from`, with nothing else writing reg on the way (-1: no register).
+int wt_holds(const HlFun *f, int from, int to, int reg);
+int wt_reads(const HlOp *op, int reg); // whether the op reads reg
+// Whether every path from op `at` writes reg before it reads it.
+int wt_unread(const HlFun *f, int at, int reg);
+// Whether a jump from op `from` to op `to` leaves out no write that something from `to` on reads before writing it.
+int wt_can_skip(HlCode *c, const HlFun *f, int from, int to);
+// Whether ops from..to-1 call and store only what `known` lists (NULL last), and never throw or trap.
+int wt_skips_only(HlCode *c, const HlFun *f, int from, int to, const char *const *known, const char *what);
+// How many jumps land on op `at`, leaving out those of the n ops in `except`.
+int wt_jumps_to(const HlFun *f, int at, const int *except, int n);
 int wt_findex(HlCode *c, int function);
 // OString yields raw characters, not a String: pass names as the global holding the literal.
 int wt_string_global(HlCode *c, const char *s);

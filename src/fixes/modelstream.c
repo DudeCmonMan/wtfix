@@ -6,10 +6,10 @@
 
 enum { T_RENDER, T_ALLOC, T_MADE, T_FRAME, T_FADE, T_LOADED, T_DOWNCAST, T_COUNT_OF, T_COUNT };
 static const WtTarget targets[T_COUNT] = {
-    {"h3d.prim.HMDModel.render", 0xa68741c0897cf36eull}, // op 26: alloc; op 117: the end
+    {"h3d.prim.HMDModel.render", 0xa68741c0897cf36eull, "(h3d.prim.HMDModel,h3d.Engine)->void"},
     {"h3d.prim.HMDModel.alloc", 0x9c4304f11343c370ull},  // not patched: what it reads, each lod's vertexes then its indexes
-    {"h3d.prim.$HMDModel.__constructor__", 0x45d7fe8637356e51ull}, // op 90: its one return
-    {"GameMode.renderScenes", 0x9e8394ec4c2a7857ull},    // op 2: draws the 3D scene; from op 3 on the interface
+    {"h3d.prim.$HMDModel.__constructor__", 0x45d7fe8637356e51ull, "(h3d.prim.HMDModel,hxd.fmt.hmd.Model,i32,hxd.fmt.hmd.Library,hl.types.ArrayObj)->void"},
+    {"GameMode.renderScenes", 0x9e8394ec4c2a7857ull, "(GameMode,h3d.Engine)->void"},
     {"Game.fadeTo", 0},                                  // a call goes first, here and below
     {"Game.stopLoadingScreen", 0},
     {"hl.BaseType.downcast", 0}, // called as is
@@ -119,23 +119,58 @@ static int asks(HlCode *c, HlEdit *e, const int *fn, int target, int at, const c
     return failed;
 }
 
+// A model's buffers are made at its first draw, where it asks; a draw ends resetting the material, skipped to while it waits.
+static const WtPat draw[] = {
+    {OCall2, "h3d.prim.HMDModel.alloc", NULL},
+    {OInt, "-1", "M", 1},
+    {OSetThis, "curMaterial", "M"},
+    {ORet},
+};
+// The constructor's return, once where the geometry is (lods, dataPosition, lib) is set: every model is read ahead from there.
+static const WtPat made[] = {
+    {OSetThis, "lods", NULL},
+    {OSetThis, "dataPosition", NULL, 1},
+    {OSetThis, "lib", NULL, 1},
+    {ORet, NULL, NULL, 1},
+};
+// The 3D scene is drawn, then the interface: models wait for a thread only in the first.
+static const WtPat scenes[] = {
+    {OGetThis, "s3d", "S"},
+    {ONullCheck, NULL, "S"},
+    {OCall2, "h3d.scene.Scene.render", "_S_"},
+    {OGetThis, "s2d", "_"},
+};
+
+// With every_path, each line's op is on every path into the last line's.
+static int find(HlCode *c, int function, const WtPat *p, int n, WtFound *m, const char *what, int every_path) {
+    HlFun *f = hl_fun_decode(c, function);
+    int failed = !f || wt_match(c, f, p, n, m, what);
+    for (int k = 0; !failed && every_path && k < n - 1; k++)
+        if (!wt_holds(f, m->at[k], m->at[n - 1], -1)) failed = 1, wt_log("  %s: a path to its end does not set all of it", what);
+    hl_fun_free(f);
+    return failed;
+}
+
 static int apply(HlCode *c, HlEdit *e, const int *fn) {
     if (!wt_signature(c, fn[T_DOWNCAST], "(hl.BaseType,dynamic)->dynamic") || !wt_signature(c, fn[T_COUNT_OF], "(hxd.fmt.hmd.Geometry)->i32")) return -1;
     int tvoid = hl_find_type(c, HVOID, NULL), ti32 = hl_find_type(c, HI32, NULL), tf64 = hl_find_type(c, HF64, NULL);
     int t_frame = wt_fun_type(c, 1, ti32, -1, tvoid), t_lifts = wt_fun_type(c, 1, tf64, -1, tvoid);
     if (t_frame < 0 || t_lifts < 0) return wt_log("  a native's type is not in this build"), -1;
     int frame = hl_edit_native(e, "wtfix", "models_frame", t_frame), lifts = hl_edit_native(e, "wtfix", "screen_lifts", t_lifts);
-    if (asks(c, e, fn, T_RENDER, 26, "model_ready", 117) || asks(c, e, fn, T_MADE, 90, "model_made", -1)) return -1;
+    WtFound d, m;
+    if (find(c, fn[T_RENDER], draw, 4, &d, "the draw", 0) || find(c, fn[T_MADE], made, 4, &m, "the model made", 1) ||
+        asks(c, e, fn, T_RENDER, d.at[0], "model_ready", d.at[1]) || asks(c, e, fn, T_MADE, m.at[3], "model_made", -1))
+        return -1;
 
     HlFun *f = hl_fun_decode(c, fn[T_FRAME]);
-    if (!f) return -1;
-    enum { SCENE = 2 };
+    if (!f || wt_match(c, f, scenes, 4, &m, "the scenes")) return hl_fun_free(f), -1;
+    int scene = m.at[2];
     int rstep = f->nregs, rvoid = rstep + 1;
     f->regs[rstep] = ti32, f->regs[rvoid] = tvoid, f->nregs += 2;
     const HlOp begins[] = {wt_op(OInt, 2, rstep, hl_edit_int(e, 1)), wt_op(OCall1, 3, rvoid, frame, rstep)};
     const HlOp ends[] = {wt_op(OInt, 2, rstep, hl_edit_int(e, 0)), wt_op(OCall1, 3, rvoid, frame, rstep)};
-    hl_fun_insert(f, SCENE + 1, ends, 2);
-    hl_fun_insert(f, SCENE, begins, 2);
+    hl_fun_insert(f, scene + 1, ends, 2);
+    hl_fun_insert(f, scene, begins, 2);
     int failed = hl_edit_replace(e, fn[T_FRAME], f);
     hl_fun_free(f);
 

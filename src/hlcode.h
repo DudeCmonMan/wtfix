@@ -90,7 +90,11 @@ typedef struct {
 
 int hl_read(HlCode *c, const unsigned char *data, size_t size); // 0 on success, else c->error
 void hl_free(HlCode *c);
-int hl_decode_op(const HlCode *c, size_t *at, HlOp *op); // advances *at; 0 on success
+int hl_decode_op(const HlCode *c, size_t *at, HlOp *op); // decodes the op at *at and advances it; 0 on success
+int hl_op_regs(const HlOp *op, int *regs); // the registers the op names, in operand order; returns their count
+int hl_op_writes(const HlOp *op);          // the register the op writes, or -1
+// The callee, field, global's class or "string", type or constant the op names, "" for none; regtypes: f->regs.
+const char *hl_op_name(HlCode *c, const int *regtypes, const HlOp *op, char *buf, size_t size);
 
 // "Type.field", "Root.~field.N", "fun$N" or "lib@name"; stable drops fun$ indices, which differ between builds.
 char *hl_function_name(const HlCode *c, int findex, int stable, char *buf, size_t size);

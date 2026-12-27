@@ -3,26 +3,34 @@
 #include "../fix.h"
 
 static const WtTarget targets[] = {
-    {"ui.win.$LoadGame.loadGames", 0x05fbe4b0f7195c94ull},
+    {"ui.win.$LoadGame.loadGames", 0x05fbe4b0f7195c94ull, "(ui.win.LoadGameMode)->hl.types.ArrayObj"},
 };
+
+static const WtPat sort[] = {
+    {OStaticClosure, "ui.win.$LoadGame.~loadGames.3", "C"},
+    {OInstanceClosure, "ui.win.$LoadGame.~loadGames.4", "BC"},
+    {OCall2, "hl.types.ArrayObj.sort", "V_B"},
+};
+static const WtPat join[] = {{OCall2, "hl.types.ArrayObj.concat", "J__"}}; // the autosaves put in front
 
 static int apply(HlCode *c, HlEdit *e, const int *fn) {
     HlFun *f = hl_fun_decode(c, fn[0]);
-    if (!f) return -1;
-    // Ops 97-99 build the comparator and sort the main list; op 204 puts the autosaves in front of it into r27.
-    if (!wt_expect(c, f, 97, OStaticClosure, "ui.win.$LoadGame.~loadGames.3") || !wt_expect(c, f, 98, OInstanceClosure, NULL) ||
-        !wt_expect(c, f, 99, OCall2, "hl.types.ArrayObj.sort") || !wt_expect(c, f, 204, OCall2, "hl.types.ArrayObj.concat") ||
-        f->ops[99].a[2] != 21 || f->ops[99].a[3] != 33 || f->ops[98].a[0] != 33 || f->ops[97].a[0] != 32 ||
-        f->ops[204].a[0] != 27) {
+    WtFound s, j;
+    if (!f || wt_match(c, f, sort, 3, &s, "the sort") || wt_match(c, f, join, 1, &j, "the join")) {
         hl_fun_free(f);
         return -1;
     }
-    HlOp sort[] = {
-        wt_op(OStaticClosure, 2, 32, f->ops[97].a[1]),
-        wt_op(OInstanceClosure, 3, 33, f->ops[98].a[1], 32),
-        wt_op(OCall2, 4, f->ops[99].a[0], f->ops[99].a[1], 27, 33),
+    if (!wt_holds(f, s.at[2], j.at[0], -1)) return hl_fun_free(f), wt_log("  the saves are not always sorted before the join"), -1;
+    // In registers of their own: the game may keep something else in the first sort's by now.
+    int closure = f->nregs++, comparator = f->nregs++;
+    f->regs[closure] = f->regs[WT_REG(s, 'C')];
+    f->regs[comparator] = f->regs[WT_REG(s, 'B')];
+    HlOp again[] = {
+        wt_op(OStaticClosure, 2, closure, f->ops[s.at[0]].a[1]),
+        wt_op(OInstanceClosure, 3, comparator, f->ops[s.at[1]].a[1], closure),
+        wt_op(OCall2, 4, WT_REG(s, 'V'), f->ops[s.at[2]].a[1], WT_REG(j, 'J'), comparator),
     };
-    hl_fun_insert(f, 205, sort, 3);
+    hl_fun_insert(f, j.at[0] + 1, again, 3);
     int r = hl_edit_replace(e, fn[0], f);
     hl_fun_free(f);
     return r;

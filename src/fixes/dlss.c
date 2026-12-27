@@ -9,27 +9,27 @@
 WtDlssLayout wt_dlss_layout;
 
 static const WtTarget targets[] = {
-    {"gfx.$GraphicsControl.setAntialiasing", 0x7e6bcac65a351ecbull},
-    {"gfx.$GraphicsControl.initMode", 0xa52ef96751622a49ull},
-    {"hrt.prefab.rfx.TemporalFiltering.start", 0x37de4768c9282823ull},
-    {"hrt.prefab.rfx.TemporalFiltering.end", 0x185e10e96687dfb6ull},
-    {"h3d.scene.RenderContext.start", 0xf2d3c36671a7458dull},
-    {"h3d.mat.Pass.addShader", 0x2eefe34571a82801ull},
-    {"h3d.mat.Pass.addSelfShader", 0xad8ddee208d4baf9ull},
-    {"h3d.mat.Pass.addShaderAtIndex", 0x3e37f0d9563b9d22ull},
+    {"gfx.$GraphicsControl.setAntialiasing", 0x7e6bcac65a351ecbull, "()->void"},
+    {"gfx.$GraphicsControl.initMode", 0xa52ef96751622a49ull, "(GameMode)->void"},
+    {"hrt.prefab.rfx.TemporalFiltering.start", 0x37de4768c9282823ull, "(hrt.prefab.rfx.TemporalFiltering,h3d.scene.Renderer)->void"},
+    {"hrt.prefab.rfx.TemporalFiltering.end", 0x185e10e96687dfb6ull, "(hrt.prefab.rfx.TemporalFiltering,h3d.scene.Renderer,h3d.impl.Step)->void"},
+    {"h3d.scene.RenderContext.start", 0}, // it and the next 3: a call at their entry
+    {"h3d.mat.Pass.addShader", 0},
+    {"h3d.mat.Pass.addSelfShader", 0},
+    {"h3d.mat.Pass.addShaderAtIndex", 0},
     {"h3d.mat.Pass.setColorMaski", 0x1011fbc7101b4137ull},
     {"hl.BaseType.check", 0},
-    {"h3d.mat.Pass.setColorMask", 0xca79f81f253ed5f2ull},
-    {"h3d.scene.Renderer.process", 0xe76859aed6a4ca5cull},
-    {"h3d.impl.DirectXDriver.uploadBuffers", 0x17b2ffc1121ba3d4ull},
-    {"h3d.scene.pbr.Renderer.setRenderResolution", 0x2491d6868ba8ac4dull},
+    {"h3d.mat.Pass.setColorMask", 0xca79f81f253ed5f2ull}, // patched, relied on whole: it overwrites every target's mask
+    {"h3d.scene.Renderer.process", 0xe76859aed6a4ca5cull, "(h3d.scene.Renderer,hl.types.ArrayObj)->void"},
+    {"h3d.impl.DirectXDriver.uploadBuffers", 0x17b2ffc1121ba3d4ull, "(h3d.impl.DirectXDriver,h3d.shader.Buffers,h3d.impl.PipelineState,h3d.impl._DirectXDriver.ShaderContext,h3d.shader.ShaderBuffers,i32)->void"},
+    {"h3d.scene.pbr.Renderer.setRenderResolution", 0x2491d6868ba8ac4dull, "(h3d.scene.pbr.Renderer,i32,i32)->void"}, // it and initGlobals: called
     {"h3d.impl.TextureCache.allocTarget", 0},
-    {"h3d.scene.pbr.Renderer.initGlobals", 0x29192296bf7df26dull},
+    {"h3d.scene.pbr.Renderer.initGlobals", 0x29192296bf7df26dull, "(h3d.scene.pbr.Renderer)->void"},
     {"h3d.mat.Texture.set_filter", 0},
     {"h3d.scene.Renderer.setTarget", 0},
-    {"hrt.prefab.rfx.TemporalFiltering.begin", 0x803d8359ee043ecfull}, // not patched: they set the jitter and matrix end hands DLSS
+    {"hrt.prefab.rfx.TemporalFiltering.begin", 0x803d8359ee043ecfull, "(hrt.prefab.rfx.TemporalFiltering,h3d.scene.Renderer,h3d.impl.Step)->void"}, // not patched: they set the jitter and matrix end hands DLSS
     {"hrt.prefab.rfx.TemporalFiltering.setJitterOffsets", 0xc5c6e690403c0060ull},
-    {"hrt.prefab.rfx.FrustumJitter.update", 0xaa8313f02cd39523ull}, // not patched: its switch knows start's pattern name
+    {"hrt.prefab.rfx.FrustumJitter.update", 0xaa8313f02cd39523ull, "(hrt.prefab.rfx.FrustumJitter)->void"}, // not patched: its switch knows start's pattern name
 };
 enum {
     T_SETAA, T_INITMODE, T_TF_START, T_TF_END, T_CTX_START, T_ADD, T_ADD_SELF, T_ADD_AT, T_MASKI, T_CHECK, T_MASK,
@@ -185,88 +185,107 @@ typedef struct {
     int t_alloc, t_set_target;
 } Natives;
 
-// Ops 0-10, 11-21, 22-32: "global <effect class>; ...; toggle(..., bool)"; each bool goes through a native first.
-static int effects(HlCode *c, HlEdit *e, int function, const Natives *n) {
+// Each toggle of setAntialiasing and initMode (`call` its op, `toggle` its name) takes its bool through a native.
+static int effects(HlCode *c, HlEdit *e, int function, const Natives *n, int call, const char *toggle) {
     HlFun *f = hl_fun_decode(c, function);
-    static const int loads[3] = {0, 11, 22}, calls[3] = {10, 21, 32};
-    static const char *const classes[3] = {"hrt.prefab.rfx.$TemporalBloom", "hrt.prefab.rfx.$TemporalFiltering",
-                                           "hrt.prefab.rfx.$Sharpen"};
-    const int natives[3] = {n->f_bloom_effect, n->f_taa_effect, n->f_sharpen_effect};
-    for (int k = 0; f && k < 3; k++) {
-        const HlOp *load = &f->ops[loads[k]], *call = &f->ops[calls[k]];
-        if (load->op != OGetGlobal || strcmp(hl_type_name(c, f->regs[load->a[0]]), classes[k]) ||
-            call->op < OCall2 || call->op > OCall3 ||
-            f->regs[call->a[call->op == OCall2 ? 3 : 4]] != hl_find_type(c, HBOOL, NULL)) {
-            wt_log("  %s: op %d or %d is not the %s toggle", hl_type_name(c, f->regs[0]), loads[k], calls[k], classes[k]);
-            hl_fun_free(f);
-            return -1;
-        }
-    }
     if (!f) return -1;
-    for (int k = 2; k >= 0; k--) {
-        const HlOp *call = &f->ops[calls[k]];
-        int on = call->a[call->op == OCall2 ? 3 : 4];
-        HlOp swap = wt_op(OCall1, 3, on, natives[k], on);
-        // The option's "on" branch jumps to the toggle: the native must be on both paths.
-        if (hl_fun_insert_entry(f, calls[k], &swap, 1)) {
-            wt_log("  %s: a loop jumps back to the %s toggle", hl_type_name(c, f->regs[0]), classes[k]);
+    static const char *const classes[3] = {"hrt.prefab.rfx.TemporalBloom", "hrt.prefab.rfx.TemporalFiltering",
+                                           "hrt.prefab.rfx.Sharpen"};
+    const int natives[3] = {n->f_bloom_effect, n->f_taa_effect, n->f_sharpen_effect}, tbool = hl_find_type(c, HBOOL, NULL);
+    for (int k = 0; k < 3; k++) {
+        const WtPat p[] = {{OGetGlobal, classes[k], "E"}, {call, toggle, call == OCall2 ? "_EO" : "__EO", 1}};
+        char what[256];
+        snprintf(what, sizeof what, "%s: the %s toggle", toggle, classes[k]);
+        WtFound m;
+        int failed = wt_match(c, f, p, 2, &m, what);
+        if (!failed && f->regs[WT_REG(m, 'O')] != tbool) failed = 1, wt_log("  %s: not of a bool", what);
+        if (failed) {
             hl_fun_free(f);
             return -1;
         }
+        // The option's "on" branch jumps to the toggle: the native must be on both paths.
+        int on = f->nregs;
+        f->regs[f->nregs++] = tbool;
+        HlOp swap = wt_op(OCall1, 3, on, natives[k], WT_REG(m, 'O'));
+        if (hl_fun_insert_entry(f, m.at[1], &swap, 1)) {
+            wt_log("  %s: a loop jumps back to it", what);
+            hl_fun_free(f);
+            return -1;
+        }
+        f->ops[m.at[1] + 1].a[call == OCall2 ? 3 : 4] = on;
     }
     int r = hl_edit_replace(e, function, f);
     hl_fun_free(f);
     return r;
 }
 
-// Ops 3-4: computeVelocity; 7-8: curPattern; 11: jitter.update(). The pattern name is a String made once (the game
-// has raw characters only); patternScale is written by nothing else after its constructor's 1.0, so off restores it.
+// TemporalFiltering.start: line 2 stores the velocity switch, line 6 the pattern, line 7 on updates the jitter.
+static const WtPat velocity_jitter[] = {
+    {OGetThis, "velocity", "V"},
+    {OSetField, "computeVelocity", "_V"},
+    {OGetThis, "frustumJitter", "J"},
+    {ONullCheck, NULL, "J"},
+    {OGetThis, "jitterPattern", "P"},
+    {OSetField, "curPattern", "JP"},
+    {OGetThis, "frustumJitter", "K"},
+    {ONullCheck, NULL, "K"},
+    {OCall1, "hrt.prefab.rfx.FrustumJitter.update", "_K"},
+};
+
+// The game has the pattern's name as raw characters only; nothing else writes patternScale (1.0), so off restores it.
 static int start(HlCode *c, HlEdit *e, int function, const Natives *n) {
     static const char pattern[] = "Halton_2_3_x256";
     HlFun *f = hl_fun_decode(c, function);
-    int alloc = hl_find_function(c, "$String.__alloc__"), tf64 = hl_find_type(c, HF64, NULL), tjitter = -1, tscale = -1;
-    int ok = f && f->nops == 15 && f->ops[3].op == OGetThis && f->ops[4].op == OSetField &&
-             f->ops[4].a[2] == f->ops[3].a[0] && f->ops[7].op == OGetThis && f->ops[8].op == OSetField &&
-             f->ops[8].a[2] == f->ops[7].a[0] && wt_expect(c, f, 11, OCall1, "hrt.prefab.rfx.FrustumJitter.update") &&
-             f->ops[11].a[2] == f->ops[8].a[0] && alloc >= 0 && wt_signature(c, alloc, "(bytes,i32)->String");
-    if (ok) tjitter = f->regs[f->ops[8].a[0]];
-    int f_pattern = ok ? field_of(c, tjitter, "curPattern", &tscale) : -1;
-    int f_scale = ok ? field_of(c, tjitter, "patternScale", &tscale) : -1;
-    if (!ok || f->ops[8].a[1] != f_pattern || f_scale < 0 || tscale != tf64) {
-        wt_log("  TemporalFiltering.start: ops 3-11 are not the velocity switch and the jitter's pattern and update");
+    WtFound m;
+    if (!f || wt_match(c, f, velocity_jitter, 9, &m, "TemporalFiltering.start: the velocity switch and jitter")) {
         hl_fun_free(f);
         return -1;
     }
-    int tbool = hl_find_type(c, HBOOL, NULL), ti32 = hl_find_type(c, HI32, NULL), tbytes = hl_find_type(c, HBYTES, NULL);
+    int rv = WT_REG(m, 'V'), rjitter = WT_REG(m, 'J'), rpattern = WT_REG(m, 'P');
+    int velocity = m.at[1], set_pattern = m.at[5], update = m.at[6];
+    int alloc = hl_find_function(c, "$String.__alloc__"), tf64 = hl_find_type(c, HF64, NULL), tscale = -1;
+    int tbool = hl_find_type(c, HBOOL, NULL), f_scale = field_of(c, f->regs[rjitter], "patternScale", &tscale);
+    if (alloc < 0 || !wt_signature(c, alloc, "(bytes,i32)->String") || f_scale < 0 || tscale != tf64 ||
+        f->regs[rv] != tbool || f->regs[rpattern] != hl_find_type(c, HOBJ, "String")) {
+        wt_log("  TemporalFiltering.start: no String allocation, or the velocity, pattern or patternScale have other "
+               "types");
+        hl_fun_free(f);
+        return -1;
+    }
+    int ti32 = hl_find_type(c, HI32, NULL), tbytes = hl_find_type(c, HBYTES, NULL);
     int ron = add_reg(f, tbool), rscale = add_reg(f, tf64), rbytes = add_reg(f, tbytes), rlen = add_reg(f, ti32);
-    int rv = f->ops[3].a[0], rjitter = f->ops[8].a[0], rpattern = f->ops[8].a[2];
+    int rvelocity = add_reg(f, tbool), rname = add_reg(f, f->regs[rpattern]);
+    f->ops[velocity].a[2] = rvelocity;
+    f->ops[set_pattern].a[2] = rname;
     int g_pattern = hl_edit_global(e, f->regs[rpattern]);
-    // Inserted last part first: a target written as 9 or 8 names the op now there.
+    // Inserted last part first: a target written as `update` or `set_pattern` names the op now there.
     HlOp set_scale = wt_op(OSetField, 3, rjitter, f_scale, rscale);
-    hl_fun_insert(f, 9, &set_scale, 1);
-    // ron is set by the first part (op 4 on), which runs before these.
+    hl_fun_insert(f, update, &set_scale, 1);
+    // ron is set by the first part (at the velocity's store), which runs before these.
     HlOp scale[] = {
         wt_op(OFloat, 2, rscale, hl_edit_float(e, 1.0)),
-        wt_op(OJFalse, 2, ron, 9),
+        wt_op(OJFalse, 2, ron, update),
         wt_op(OFloat, 2, rscale, hl_edit_float(e, 2.0)),
     };
-    hl_fun_insert(f, 9, scale, 3);
+    hl_fun_insert(f, update, scale, 3);
     HlOp halton[] = {
-        wt_op(OJFalse, 2, ron, 8),
-        wt_op(OGetGlobal, 2, rpattern, g_pattern),
-        wt_op(OJNotNull, 2, rpattern, 8),
+        wt_op(OMov, 2, rname, rpattern),
+        wt_op(OJFalse, 2, ron, set_pattern),
+        wt_op(OGetGlobal, 2, rname, g_pattern),
+        wt_op(OJNotNull, 2, rname, set_pattern),
         wt_op(OString, 2, rbytes, hl_edit_string(e, pattern)),
         wt_op(OInt, 2, rlen, hl_edit_int(e, (int)strlen(pattern))),
-        wt_op(OCall2, 4, rpattern, wt_findex(c, alloc), rbytes, rlen),
-        wt_op(OSetGlobal, 2, g_pattern, rpattern),
+        wt_op(OCall2, 4, rname, wt_findex(c, alloc), rbytes, rlen),
+        wt_op(OSetGlobal, 2, g_pattern, rname),
     };
-    hl_fun_insert(f, 8, halton, sizeof halton / sizeof halton[0]);
+    hl_fun_insert(f, set_pattern, halton, sizeof halton / sizeof halton[0]);
     HlOp on[] = {
+        wt_op(OMov, 2, rvelocity, rv),
         wt_op(OCall0, 2, ron, n->f_on),
-        wt_op(OJFalse, 2, ron, 4),
-        wt_op(OBool, 2, rv, 1),
+        wt_op(OJFalse, 2, ron, velocity),
+        wt_op(OBool, 2, rvelocity, 1),
     };
-    hl_fun_insert(f, 4, on, 3);
+    hl_fun_insert(f, velocity, on, 4);
     int r = hl_edit_replace(e, function, f);
     hl_fun_free(f);
     return r;
@@ -292,13 +311,13 @@ typedef struct {
     int tstring, tstep, tlayers, tpass, tpass_screen, tshader, tpbr;
 } EndLayout;
 
-static int end_layout(HlCode *c, const HlFun *f, const Natives *n, EndLayout *l) {
-    int ttex = f->regs[11], tctx = f->regs[3], tx, tf64, tbool, tmat2, ti32;
+static int end_layout(HlCode *c, const HlFun *f, const Natives *n, int ttex, int tctx, int tstep, EndLayout *l) {
+    int tx, tf64, tbool, tmat2, ti32;
     const HlType *at = &c->types[n->t_alloc];
     if (at->nargs != 8) return -1;
     l->tshader = hl_find_type(c, HOBJ, "hrt.prefab.rfx.TemporalFilteringShader");
     l->tpbr = hl_find_type(c, HOBJ, "h3d.scene.pbr.Renderer");
-    l->tstep = f->regs[5];
+    l->tstep = tstep;
     l->f_t = field_of(c, ttex, "t", &l->tvirt), l->f_res = l->f_t >= 0 ? field_of(c, l->tvirt, "res", &l->tres) : -1;
     l->f_depthbuf = field_of(c, ttex, "depthBuffer", &tx), l->f_format = field_of(c, ttex, "format", &l->tfmt);
     l->f_filter = field_of(c, ttex, "filter", &l->tfilter);
@@ -340,42 +359,322 @@ static int end_layout(HlCode *c, const HlFun *f, const Natives *n, EndLayout *l)
                : -1;
 }
 
+// TemporalFiltering.end's test for the pre-tonemap TAA: "step == B && renderMode == "BeforeTonemapping"".
+static const WtPat before_tonemap[] = {
+    {OGetGlobal, NULL, "B"},
+    {OJNotEq, NULL, "SB"},
+    {OGetThis, "renderMode", "M"},
+    {OGetGlobal, "\"BeforeTonemapping\"", "N"},
+    {OJNotEq, NULL, "MN"},
+};
+
+// Its TAA: history test, blend, next history marked filled (256), previous matrix, jitter reset.
+static const WtPat taa[] = {
+    {OField, "ctx", "CR"},
+    {OCall1, "h3d.Engine.getCurrentTarget", "T_", 1},
+    {ONullCheck, NULL, "H", 1},
+    {OField, "flags", "_H"},
+    {OInt, "256", "_"},
+    {OAnd, NULL, "___"},
+    {OCallN, "hrt.prefab.rfx.TemporalFiltering.resolve", "__RTH__", 1},
+    {OGetGlobal, NULL, "D"},
+    {OCall3, "h3d.scene.Renderer.setTarget", "_RTD"},
+    {ONullCheck, NULL, "X", 1},
+    {OField, "flags", "FX"},
+    {OInt, "256", "G"},
+    {OOr, NULL, "OFG"},
+    {OSetField, "flags", "XO"},
+    {OField, "prevCamMat__", "P_", 1},
+    {ONullCheck, NULL, "P"},
+    {OGetThis, "curMatNoJitter", "Q"},
+    {OCall2, "h3d.MatrixImpl.load", "_PQ"},
+    {OField, "camera", "JC", 1},
+    {ONullCheck, NULL, "J"},
+    {OFloat, "0", "Z"},
+    {OSetField, "jitterOffsetX", "JZ"},
+    {OField, "camera", "KC"},
+    {ONullCheck, NULL, "K"},
+    {OFloat, "0", "Y"},
+    {OSetField, "jitterOffsetY", "KY"},
+    {OCall1, "h3d.impl.Driver.endEvent", "__", 1},
+};
+enum { TAA_HISTORY = 2, TAA_BIND = 7, TAA_MARK = 9, TAA_FLAGS = 10, TAA_FILLED = 13, TAA_END_EVENT = 26, TAA_LINES };
+
+static int never_written(const HlFun *f, int r) {
+    for (int k = 0; k < f->nops; k++)
+        if (hl_op_writes(&f->ops[k]) == r) return 0;
+    return 1;
+}
+
+// No jump, return or throw from op `from` up to `to`: they all run, in order.
+static int straight(const HlFun *f, int from, int to) {
+    for (int k = from; k < to; k++)
+        if (hl_is_jump(f->ops[k].op) || f->ops[k].op == ORet || f->ops[k].op == OThrow || f->ops[k].op == ORethrow) return 0;
+    return 1;
+}
+
+static int always_runs(const HlFun *f, int at) {
+    for (int k = 0; k < f->nops; k++)
+        if (f->ops[k].op == ORet && !wt_holds(f, at, k, -1)) return 0;
+    return 1;
+}
+
+static int stores(HlCode *c, const HlFun *f, const char *field) {
+    int count = 0;
+    char name[512];
+    for (int k = 0; k < f->nops; k++)
+        count += f->ops[k].op == OSetField && !strcmp(hl_op_name(c, f->regs, &f->ops[k], name, sizeof name), field);
+    return count;
+}
+
+// setRenderResolution(W, H): the engine's own depth at the engine's size, else one of the size given.
+static const WtPat scene_size[] = {
+    {OGetThis, "ctx", "C"},
+    {ONullCheck, NULL, "C"},
+    {OCall3, "h3d.scene.RenderContext.setRenderResolution", "_CWH"},
+    {OField, "engine", "E_", 1},
+    {ONullCheck, NULL, "E"},
+    {OField, "width", "XE"},
+    {OJNotEq, NULL, "WX"},
+    {OField, "engine", "F_", 1},
+    {ONullCheck, NULL, "F"},
+    {OField, "height", "YF"},
+    {OJNotEq, NULL, "HY"},
+    {OField, "textures", "T_", 1},
+    {ONullCheck, NULL, "T"},
+    {OCall0, "h3d.mat.$Texture.getDefaultDepth", "D"},
+    {OSetField, "defaultDepthBuffer", "TD"},
+    {OJAlways},
+    {OCall0, "h3d.mat.$Texture.getDefaultDepth", "O", 1},
+    {ONullCheck, NULL, "O"},
+    {OField, "format", "PO"},
+    {OField, "renderResolutionWidth", "U_", 1},
+    {OToSFloat, NULL, "AU"},
+    {OFloat, "1", "B"},
+    {OMul, NULL, "MAB"},
+    {OCall1, "std@math_round", "IM"},
+    {OField, "renderResolutionHeight", "V_", 1},
+    {OToSFloat, NULL, "GV"},
+    {OFloat, "1", "K"},
+    {OMul, NULL, "LGK"},
+    {OCall1, "std@math_round", "JL"},
+    {OCallN, "h3d.impl.TextureCache.allocTarget", "N__IJ_P__", 1},
+    {OSetField, "defaultDepthBuffer", "_N", 1},
+};
+enum { SIZE_SET = 2, SIZE_WIDTH = 6, SIZE_HEIGHT = 10, SIZE_FULL = 15, SIZE_SMALL = 30, SIZE_LINES };
+
+static int sizes_scene(HlCode *c, const HlFun *f) {
+    WtFound m;
+    if (wt_match(c, f, scene_size, SIZE_LINES, &m, "setRenderResolution's size and depth")) return 0;
+    int other = f->ops[m.at[SIZE_WIDTH]].a[2];
+    if (WT_REG(m, 'W') != 1 || WT_REG(m, 'H') != 2 || !never_written(f, 1) || !never_written(f, 2) ||
+        !always_runs(f, m.at[SIZE_SET]) || f->ops[m.at[SIZE_HEIGHT]].a[2] != other || other != m.at[SIZE_FULL] + 1 ||
+        !straight(f, m.at[SIZE_SET], m.at[SIZE_WIDTH]) ||
+        !straight(f, m.at[SIZE_WIDTH] + 1, m.at[SIZE_HEIGHT]) || !straight(f, m.at[SIZE_HEIGHT] + 1, m.at[SIZE_FULL]) ||
+        !straight(f, other, m.at[SIZE_SMALL]) || stores(c, f, "defaultDepthBuffer") != 2) {
+        wt_log("  setRenderResolution does not always leave a scene at the size it is given, with a depth of that size");
+        return 0;
+    }
+    return 1;
+}
+
+// initGlobals gives the shaders the frame's textures: end calls it again once they are the upscaled ones.
+#define TEXTURE_GLOBAL(name, field) { \
+    {OField, "globals", "G_"}, {ONullCheck, NULL, "G"}, {OGetGlobal, "\"" name "\"", "N"}, {OGetThis, "textures", "X"}, \
+    {ONullCheck, NULL, "X"}, {OField, field, "TX"}, {OCall3, "hxsl.Globals.set", "_GNT"}}
+static const WtPat hdr_global[] = TEXTURE_GLOBAL("hdrMap", "hdr"), ldr_global[] = TEXTURE_GLOBAL("ldrMap", "ldr");
+static const WtPat depth_global[] = {
+    {OCall1, "h3d.scene.pbr.Renderer.getPbrDepth", "T_"},
+    {OSetField, "texture", "VT"},
+    {OGetGlobal, "\"depthMap\"", "N", 1},
+    {OCall3, "hxsl.Globals.set", "__NV"},
+};
+
+static int sets_globals(HlCode *c, const HlFun *f) {
+    WtFound hdr, ldr, depth;
+    if (wt_match(c, f, hdr_global, 7, &hdr, "initGlobals' hdrMap") || wt_match(c, f, ldr_global, 7, &ldr, "initGlobals' ldrMap") ||
+        wt_match(c, f, depth_global, 4, &depth, "initGlobals' depthMap"))
+        return 0;
+    if (!always_runs(f, hdr.at[6]) || !always_runs(f, ldr.at[6]) || !always_runs(f, depth.at[3])) {
+        wt_log("  initGlobals does not always set hdrMap, ldrMap and depthMap");
+        return 0;
+    }
+    // A second run in the frame must find nothing the first one kept.
+    for (int k = 0; k < f->nops; k++) {
+        int op = f->ops[k].op;
+        char name[512];
+        hl_op_name(c, f->regs, &f->ops[k], name, sizeof name);
+        if (op == OSetThis || op == OSetGlobal || (op == OSetField && strcmp(name, "texture") && strcmp(name, "channel"))) {
+            wt_log("  initGlobals, run twice in a frame, stores %s at op %d", name, k);
+            return 0;
+        }
+    }
+    return 1;
+}
+
+// TemporalFiltering.begin: the matrices and jitter that the upscaler and the velocity buffer rely on.
+static const WtPat jitter_set[] = {
+    {OGetThis, "pass", "P"},
+    {OField, "shader", "SP", 1},
+    {OUnsafeCast, "hrt.prefab.rfx.TemporalFilteringShader", "WS"},
+    {OCall2, "hrt.prefab.rfx.TemporalFiltering.setJitterOffsets", "__C", 1},
+    {OField, "cameraJitterOffsets_id", "IC", 1},
+    {OCall2, "haxe.ds.IntMap.get", "D_I"},
+    {OSafeCast, "h3d.Vector4Impl", "JD"},
+    {OGetThis, "curMatNoJitter", "Q", 1},
+    {ONullCheck, NULL, "Q"},
+    {OField, "camera", "KC"},
+    {ONullCheck, NULL, "K"},
+    {OField, "m", "MK"},
+    {OCall2, "h3d.MatrixImpl.load", "_QM"},
+    {OField, "camera", "LC"},
+    {ONullCheck, NULL, "L"},
+    {ONullCheck, NULL, "J"},
+    {OField, "x", "XJ"},
+    {OSetField, "jitterOffsetX", "LX"},
+    {OField, "camera", "NC"},
+    {ONullCheck, NULL, "N"},
+    {OField, "y", "YJ"},
+    {OSetField, "jitterOffsetY", "NY"},
+    {OField, "camera", "UC"},
+    {ONullCheck, NULL, "U"},
+    {OCall1, "h3d.Camera.update", "_U"},
+    {OField, "cameraInverseViewProj__", "VW", 1},
+    {ONullCheck, NULL, "V"},
+    {OGetThis, "curMatNoJitter", "T"},
+    {OCall2, "h3d.MatrixImpl.initInverse", "_VT"},
+};
+static const WtPat last_matrix[] = {
+    {OField, "cameraPreviousViewProj_id", "I_"},
+    {OCall2, "haxe.ds.IntMap.get", "D_I"},
+    {OSafeCast, "h3d.MatrixImpl", "MD"},
+    {ONullCheck, NULL, "M"},
+    {OGetThis, "prevMatJittered", "P"},
+    {OCall2, "h3d.MatrixImpl.load", "_MP"},
+};
+enum { JITTER_LINES = sizeof jitter_set / sizeof jitter_set[0] };
+
+static int sets_jitter(HlCode *c, const HlFun *f) {
+    WtFound m, last;
+    if (wt_match(c, f, jitter_set, JITTER_LINES, &m, "TemporalFiltering.begin's jitter and matrix") ||
+        wt_match(c, f, last_matrix, 6, &last, "TemporalFiltering.begin's last matrix"))
+        return 0;
+    if (last.at[0] < m.at[JITTER_LINES - 1] || !straight(f, m.at[0], last.at[5]) || stores(c, f, "jitterOffsetX") != 1 ||
+        stores(c, f, "jitterOffsetY") != 1) {
+        wt_log("  TemporalFiltering.begin may skip part of the jitter and matrices, or set the jitter again");
+        return 0;
+    }
+    return 1;
+}
+
+// FrustumJitter.update: start's pattern name gives its points A, scaled by patternScale.
+static const WtPat halton_points[] = {
+    {OGetThis, "curPattern", "P"},
+    {OJNull, NULL, "P", 1},
+    {OField, "length", "NP"},
+    {OInt, "15", "E"},
+    {OJNotEq, NULL, "NE"},
+    {OField, "bytes", "BP"},
+    {OString, "Halton_2_3_x256", "H"},
+    {OCall3, "std@string_compare", "RBHN"},
+    {OInt, "0", "Z"},
+    {OJEq, NULL, "RZ"},
+    {OGetThis, "points_Halton_2_3_x256", "A", 1},
+    {OJNotNull, NULL, "G", 1},
+    {OGetThis, "curSample", "C", 1},
+    {OGetThis, "patternScale", "S"},
+    {OField, "bytes", "DG", 1},
+    {OGetMem, NULL, "_D_", 1},
+    {OMul, NULL, "YS_", 1},
+    {OGetThis, "patternScale", "T", 1},
+    {OField, "bytes", "FG", 1},
+    {OGetMem, NULL, "_F_", 1},
+    {OMul, NULL, "XT_", 1},
+    {OSetField, "x", "CX", 1},
+    {OSetField, "y", "CY", 1},
+};
+static const WtPat sample_kept[] = {
+    {OGetThis, "prevSample", "P"},
+    {OGetThis, "curSample", "C"},
+    {ONullCheck, NULL, "P"},
+    {ONullCheck, NULL, "C"},
+    {OField, "x", "XC"},
+    {OSetField, "x", "PX"},
+    {OField, "y", "YC"},
+    {OSetField, "y", "PY"},
+};
+enum { POINTS_NAMED = 9, POINTS_TAKEN, POINTS_USED, POINTS_LINES = sizeof halton_points / sizeof halton_points[0] };
+
+static int knows_halton(HlCode *c, const HlFun *f) {
+    WtFound m, kept;
+    if (wt_match(c, f, halton_points, POINTS_LINES, &m, "FrustumJitter.update's Halton pattern") ||
+        wt_match(c, f, sample_kept, 8, &kept, "FrustumJitter.update's last sample"))
+        return 0;
+    int taken = m.at[POINTS_TAKEN], used = m.at[POINTS_USED];
+    const HlOp *next = &f->ops[taken + 1];
+    if (f->ops[m.at[POINTS_NAMED]].a[2] != taken || WT_REG(m, 'A') != WT_REG(m, 'G') ||
+        (taken + 1 != used && (next->op != OJAlways || next->a[0] != used))) {
+        wt_log("  FrustumJitter.update does not take its Halton points for the pattern of that name");
+        return 0;
+    }
+    if (!wt_holds(f, kept.at[7], used, -1)) {
+        wt_log("  FrustumJitter.update does not always keep the last sample before the next");
+        return 0;
+    }
+    return 1;
+}
+
+static int relied_on(HlCode *c, const int *fn) {
+    static const struct {
+        int target;
+        int (*right)(HlCode *c, const HlFun *f);
+    } checks[] = {{T_SET_RES, sizes_scene}, {T_GLOBALS, sets_globals}, {T_TF_BEGIN, sets_jitter}, {T_JITTER_UPDATE, knows_halton}};
+    for (unsigned i = 0; i < sizeof checks / sizeof checks[0]; i++) {
+        HlFun *f = hl_fun_decode(c, fn[checks[i].target]);
+        int right = f && checks[i].right(c, f);
+        hl_fun_free(f);
+        if (!right) return 0;
+    }
+    return 1;
+}
+
 static int end(HlCode *c, HlEdit *e, int function, const Natives *n) {
     HlFun *f = hl_fun_decode(c, function);
-    if (!f) return -1;
-    // Ops 7-11: pre-tonemap TAA test; 23: the frame's target; 97: history test, then resolve; 120-123: next history
-    // marked filled; 124-132: prevCamMat; 133-140: jitter reset; 164: return.
-    int ok = wt_expect(c, f, 7, OGetGlobal, NULL) && f->ops[7].a[0] == 5 && wt_expect(c, f, 8, OJNotEq, NULL) &&
-             f->ops[8].a[0] == 2 && f->ops[8].a[1] == 5 && wt_expect(c, f, 10, OGetGlobal, NULL) &&
-             f->ops[10].a[1] == wt_string_global(c, "BeforeTonemapping") &&
-             wt_expect(c, f, 23, OCall1, "h3d.Engine.getCurrentTarget") && f->ops[23].a[0] == 11 &&
-             wt_expect(c, f, 97, ONullCheck, NULL) && wt_expect(c, f, 103, OCallN, "hrt.prefab.rfx.TemporalFiltering.resolve") &&
-             wt_expect(c, f, 104, OGetGlobal, NULL) && f->ops[104].a[0] == 32 &&
-             wt_expect(c, f, 105, OCall3, "h3d.scene.Renderer.setTarget") && f->ops[105].a[2] == 1 &&
-             f->ops[105].a[3] == 11 && f->ops[105].a[4] == 32 && wt_expect(c, f, 124, OGetThis, NULL) &&
-             wt_expect(c, f, 132, OCall2, "h3d.MatrixImpl.load") && wt_expect(c, f, 163, OCall1, "h3d.impl.Driver.endEvent") &&
-             wt_expect(c, f, 164, ORet, NULL) && f->regs[1] == c->types[n->t_set_target].args[0] &&
-             f->regs[32] == c->types[n->t_set_target].args[2] && !strcmp(hl_type_name(c, f->regs[11]), "h3d.mat.Texture") &&
-             f->regs[31] == f->regs[11] && wt_expect(c, f, 120, OField, NULL) && f->ops[120].a[1] == 31 &&
-             wt_expect(c, f, 121, OInt, NULL) && f->ops[121].a[1] == hl_find_int(c, 256) &&
-             wt_expect(c, f, 123, OSetField, NULL) && f->ops[123].a[0] == 31 && f->ops[123].a[1] == f->ops[120].a[2] &&
-             !strcmp(hl_type_name(c, f->regs[3]), "h3d.scene.RenderContext");
-    EndLayout l;
-    int tclass = -1, g_pbr = ok ? class_global(c, "h3d.scene.pbr.$Renderer", &tclass) : -1;
-    if (!ok || g_pbr < 0 || end_layout(c, f, n, &l)) {
-        wt_log("  TemporalFiltering.end: ops 7-11, 23, 97-105 or 124-164, or the textures, shader and camera fields are "
-               "not as expected");
+    WtFound test, body;
+    if (!f || wt_match(c, f, before_tonemap, 5, &test, "TemporalFiltering.end: the pre-tonemap test") ||
+        wt_match(c, f, taa, TAA_LINES, &body, "TemporalFiltering.end: the TAA")) {
         hl_fun_free(f);
         return -1;
     }
-    int g_before = f->ops[7].a[1], g_bind = f->ops[104].a[1], g_hdr = wt_string_global(c, "hdrOutput");
-    int g_ldr = wt_string_global(c, "ldrOutput"), g_depth = wt_string_global(c, "depth");
+    int renderer = WT_REG(body, 'R'), step = WT_REG(test, 'S'), ctx = WT_REG(body, 'C'), frame = WT_REG(body, 'T');
+    int next = WT_REG(body, 'X'), binding = WT_REG(body, 'D'), flags = f->ops[body.at[TAA_FLAGS]].a[2];
+    int history = body.at[TAA_HISTORY], done = body.at[TAA_FILLED] + 1, ret = body.at[TAA_END_EVENT] + 1;
+    // What the patch reads must still hold there, and what its jump leaves out must not be read after.
+    const int skips[2] = {test.at[1], test.at[4]};
+    int ok = f->ops[ret].op == ORet && never_written(f, renderer) && never_written(f, step) &&
+             !wt_jumps_to(f, ret, skips, 2) && !wt_jumps_to(f, history, NULL, 0) && wt_can_skip(c, f, history, done) &&
+             wt_holds(f, body.at[0], ret, ctx) && wt_holds(f, history, body.at[TAA_MARK], next) &&
+             f->regs[renderer] == c->types[n->t_set_target].args[0] &&
+             f->regs[binding] == c->types[n->t_set_target].args[2] &&
+             !strcmp(hl_type_name(c, f->regs[frame]), "h3d.mat.Texture") && f->regs[next] == f->regs[frame] &&
+             !strcmp(hl_type_name(c, f->regs[ctx]), "h3d.scene.RenderContext");
+    EndLayout l;
+    int tclass = -1, g_pbr = ok ? class_global(c, "h3d.scene.pbr.$Renderer", &tclass) : -1;
+    if (!ok || g_pbr < 0 || end_layout(c, f, n, f->regs[frame], f->regs[ctx], f->regs[WT_REG(test, 'B')], &l)) {
+        wt_log("  TemporalFiltering.end: not the return after endEvent, its registers change on the way, or the "
+               "textures, shader and camera fields are not as expected");
+        hl_fun_free(f);
+        return -1;
+    }
+    int g_before = f->ops[test.at[0]].a[1], g_bind = f->ops[body.at[TAA_BIND]].a[1];
+    int g_hdr = wt_string_global(c, "hdrOutput"), g_ldr = wt_string_global(c, "ldrOutput");
+    int g_depth = wt_string_global(c, "depth");
     if (g_hdr < 0 || g_ldr < 0 || g_depth < 0) {
         wt_log("  no hdrOutput, ldrOutput or depth string");
         hl_fun_free(f);
         return -1;
     }
-    int ttex = f->regs[11];
+    int ttex = f->regs[frame];
     int tdyn = hl_find_type(c, HDYN, NULL), ti32 = hl_find_type(c, HI32, NULL), tvoid = hl_find_type(c, HVOID, NULL);
     int tbool = hl_find_type(c, HBOOL, NULL), tf64 = hl_find_type(c, HF64, NULL);
     int r[5] = {add_reg(f, l.tvirt), add_reg(f, l.tres), add_reg(f, tdyn), add_reg(f, ti32), add_reg(f, tvoid)};
@@ -385,27 +684,27 @@ static int end(HlCode *c, HlEdit *e, int function, const Natives *n) {
     int rref = add_reg(f, l.tref), rflags = add_reg(f, l.tflags), rfmt = add_reg(f, l.tfmt);
     int rfilter = add_reg(f, l.tfilter), rname = add_reg(f, l.tstring), rhdr = add_reg(f, ttex), rldr = add_reg(f, ttex);
     int rdepth = add_reg(f, ttex), rfx = add_reg(f, l.tfx), rscreen = add_reg(f, l.tscreen);
-    int rtonemap = add_reg(f, l.ttonemap), rlayers = add_reg(f, l.tlayers), rbind = add_reg(f, f->regs[32]);
+    int rtonemap = add_reg(f, l.ttonemap), rlayers = add_reg(f, l.tlayers), rbind = add_reg(f, f->regs[binding]);
     int rpbr = add_reg(f, l.tpbr), rclass = add_reg(f, tclass), rpass = add_reg(f, l.tpass);
     int rpscreen = add_reg(f, l.tpass_screen), rshader = add_reg(f, l.tshader), rhist = add_reg(f, ti32);
     int slot[DLSS_SLOTS], num[DLSS_NUMBERS];
     for (int i = 0; i < DLSS_SLOTS; i++) slot[i] = hl_edit_int(e, i);
     for (int i = 0; i < DLSS_NUMBERS; i++) num[i] = hl_edit_int(e, i);
 
-    // After an upscaled evaluate the rest of the frame runs at output size; inserted first so 164 is still the return.
+    // After an upscaled evaluate the rest of the frame runs at output size; inserted first, so `ret` is still the return.
     HlOp s[128];
     int k = 0;
     s[k++] = wt_op(OCall0, 2, ron, n->f_upscaled);
-    s[k++] = wt_op(OJFalse, 2, ron, 164);
-    s[k++] = wt_op(OField, 3, reng, 3, l.f_engine);
-    s[k++] = wt_op(OJNull, 2, reng, 164);
+    s[k++] = wt_op(OJFalse, 2, ron, ret);
+    s[k++] = wt_op(OField, 3, reng, ctx, l.f_engine);
+    s[k++] = wt_op(OJNull, 2, reng, ret);
     s[k++] = wt_op(OField, 3, rw, reng, l.f_width);
     s[k++] = wt_op(OField, 3, rh, reng, l.f_height);
     s[k++] = wt_op(OCall3, 5, r[4], n->set_res, rpbr, rw, rh);
-    s[k++] = wt_op(OField, 3, rcache, 3, l.f_cache);
-    s[k++] = wt_op(OJNull, 2, rcache, 164);
+    s[k++] = wt_op(OField, 3, rcache, ctx, l.f_cache);
+    s[k++] = wt_op(OJNull, 2, rcache, ret);
     s[k++] = wt_op(OField, 3, rtextures, rpbr, l.f_textures);
-    s[k++] = wt_op(OJNull, 2, rtextures, 164);
+    s[k++] = wt_op(OJNull, 2, rtextures, ret);
     s[k++] = wt_op(OBool, 2, rtrue, 1);
     s[k++] = wt_op(ORef, 2, rref, rtrue);
     s[k++] = wt_op(ONull, 1, rflags);
@@ -414,60 +713,59 @@ static int end(HlCode *c, HlEdit *e, int function, const Natives *n) {
     const int olds[3] = {l.f_hdr, l.f_ldr, l.f_depth}, names[3] = {g_hdr, g_ldr, g_depth}, news[3] = {rhdr, rldr, rdepth};
     for (int t = 0; t < 3; t++) {
         s[k++] = wt_op(OField, 3, rtex, rtextures, olds[t]);
-        s[k++] = wt_op(OJNull, 2, rtex, 164);
+        s[k++] = wt_op(OJNull, 2, rtex, ret);
         s[k++] = wt_op(OField, 3, rfmt, rtex, l.f_format);
         if (t == 2) s[k++] = wt_op(OField, 3, rfilter, rtex, l.f_filter);
         s[k++] = wt_op(OGetGlobal, 2, rname, names[t]);
         s[k++] = wt_op(OCallN, 11, news[t], n->alloc, 8, rcache, rname, rw, rh, rref, rfmt, rflags, rlayers);
     }
     s[k++] = wt_op(OCall2, 4, rfilter, n->filter, rdepth, rfilter);
-    k = pass_texture(s, k, rhdr, slot[DLSS_UP_COLOR], r, l.f_t, l.f_res, n->f_set, 164);
-    k = pass_texture(s, k, rdepth, slot[DLSS_UP_DEPTH], r, l.f_t, l.f_res, n->f_set, 164);
+    k = pass_texture(s, k, rhdr, slot[DLSS_UP_COLOR], r, l.f_t, l.f_res, n->f_set, ret);
+    k = pass_texture(s, k, rdepth, slot[DLSS_UP_DEPTH], r, l.f_t, l.f_res, n->f_set, ret);
     s[k++] = wt_op(OField, 3, rtex, rhdr, l.f_depthbuf);
-    k = pass_texture(s, k, rtex, slot[DLSS_UP_DS], r, l.f_t, l.f_res, n->f_set, 164);
+    k = pass_texture(s, k, rtex, slot[DLSS_UP_DS], r, l.f_t, l.f_res, n->f_set, ret);
     s[k++] = wt_op(OCall0, 2, ron, n->f_upscale);
-    s[k++] = wt_op(OJFalse, 2, ron, 164);
+    s[k++] = wt_op(OJFalse, 2, ron, ret);
     for (int t = 0; t < 3; t++) s[k++] = wt_op(OSetField, 3, rtextures, olds[t], news[t]);
     s[k++] = wt_op(OCall1, 3, r[4], n->globals, rpbr);
     s[k++] = wt_op(OGetGlobal, 2, rbind, g_bind);
-    s[k++] = wt_op(OCall3, 5, r[4], n->set_target, 1, rhdr, rbind);
+    s[k++] = wt_op(OCall3, 5, r[4], n->set_target, renderer, rhdr, rbind);
     s[k++] = wt_op(OField, 3, rfx, rpbr, l.f_tonemap);
-    s[k++] = wt_op(OJNull, 2, rfx, 164);
+    s[k++] = wt_op(OJNull, 2, rfx, ret);
     s[k++] = wt_op(OField, 3, rscreen, rfx, l.f_shader);
-    s[k++] = wt_op(OJNull, 2, rscreen, 164);
+    s[k++] = wt_op(OJNull, 2, rscreen, ret);
     s[k++] = wt_op(OUnsafeCast, 2, rtonemap, rscreen);
     s[k++] = wt_op(OSetField, 3, rtonemap, l.f_hdrtex, rhdr);
-    hl_fun_insert(f, 164, s, k);
+    hl_fun_insert(f, ret, s, k);
 
-    // At 97, before the velocity part: 97 is the game's TAA (fallback), 124 its bookkeeping after the filled mark.
-    // DLSS's colour is the frame's target: the native evaluates into its own texture, then copies it back.
+    // Inserted before the velocity part: `history` is the game's TAA (fallback), `done` its bookkeeping after the blend.
     HlOp a[128];
     int ka = 0;
-    ka = pass_texture(a, ka, 11, slot[DLSS_COLOR], r, l.f_t, l.f_res, n->f_set, 97);
-    a[ka++] = wt_op(OField, 3, rtex, 11, l.f_depthbuf);
-    ka = pass_texture(a, ka, rtex, slot[DLSS_SCENE_DS], r, l.f_t, l.f_res, n->f_set, 97);
+    ka = pass_texture(a, ka, frame, slot[DLSS_COLOR], r, l.f_t, l.f_res, n->f_set, history);
+    a[ka++] = wt_op(OField, 3, rtex, frame, l.f_depthbuf);
+    ka = pass_texture(a, ka, rtex, slot[DLSS_SCENE_DS], r, l.f_t, l.f_res, n->f_set, history);
     a[ka++] = wt_op(OMov, 2, r[2], rpbr);
     a[ka++] = wt_op(OInt, 2, r[3], slot[DLSS_RENDERER]);
     a[ka++] = wt_op(OCall2, 4, r[4], n->f_set, r[3], r[2]);
     a[ka++] = wt_op(OField, 3, rtextures, rpbr, l.f_textures);
-    a[ka++] = wt_op(OJNull, 2, rtextures, 97);
+    a[ka++] = wt_op(OJNull, 2, rtextures, history);
     a[ka++] = wt_op(OField, 3, rtex, rtextures, l.f_depth);
-    ka = pass_texture(a, ka, rtex, slot[DLSS_DEPTH], r, l.f_t, l.f_res, n->f_set, 97);
+    ka = pass_texture(a, ka, rtex, slot[DLSS_DEPTH], r, l.f_t, l.f_res, n->f_set, history);
     a[ka++] = wt_op(OGetThis, 2, rpass, l.f_pass);
-    a[ka++] = wt_op(OJNull, 2, rpass, 97);
+    a[ka++] = wt_op(OJNull, 2, rpass, history);
     a[ka++] = wt_op(OField, 3, rpscreen, rpass, l.f_pass_shader);
-    a[ka++] = wt_op(OJNull, 2, rpscreen, 97);
+    a[ka++] = wt_op(OJNull, 2, rpscreen, history);
     a[ka++] = wt_op(OUnsafeCast, 2, rshader, rpscreen);
     const int mats[2] = {l.f_inv, l.f_prev}, mat_slots[2] = {slot[DLSS_CUR_INV_VP], slot[DLSS_PREV_VP]};
     for (int m = 0; m < 2; m++) {
         a[ka++] = wt_op(OField, 3, rmat, rshader, mats[m]);
-        a[ka++] = wt_op(OJNull, 2, rmat, 97);
+        a[ka++] = wt_op(OJNull, 2, rmat, history);
         a[ka++] = wt_op(OMov, 2, r[2], rmat);
         a[ka++] = wt_op(OInt, 2, r[3], mat_slots[m]);
         a[ka++] = wt_op(OCall2, 4, r[4], n->f_set, r[3], r[2]);
     }
-    a[ka++] = wt_op(OField, 3, rcam, 3, l.f_cam);
-    a[ka++] = wt_op(OJNull, 2, rcam, 97);
+    a[ka++] = wt_op(OField, 3, rcam, ctx, l.f_cam);
+    a[ka++] = wt_op(OJNull, 2, rcam, history);
     const int cam_fields[DLSS_NUMBERS] = {l.f_jx, l.f_jy, l.f_fov, l.f_near, l.f_far};
     for (int m = 0; m < DLSS_NUMBERS; m++) {
         a[ka++] = wt_op(OField, 3, rnum, rcam, cam_fields[m]);
@@ -475,67 +773,78 @@ static int end(HlCode *c, HlEdit *e, int function, const Natives *n) {
         a[ka++] = wt_op(OCall2, 4, r[4], n->f_num, r[3], rnum);
     }
     a[ka++] = wt_op(OCall0, 2, ron, n->f_taa);
-    a[ka++] = wt_op(OJFalse, 2, ron, 97);
-    // Later passes sample without the scene's LOD bias.
+    a[ka++] = wt_op(OJFalse, 2, ron, history);
+    // Later passes (output size after an upscale) sample without the scene's LOD bias.
     a[ka++] = wt_op(OInt, 2, r[3], hl_edit_int(e, 0));
     a[ka++] = wt_op(OSetGlobal, 2, n->g_bias, r[3]);
-    // The next history unfilled: the game's TAA, back on, starts from this frame, not one from before DLSS.
-    a[ka++] = wt_op(OField, 3, rhist, 31, f->ops[120].a[2]);
+    // The next history texture unfilled: the game's TAA, back on, starts from the frame, not a frame before DLSS.
+    a[ka++] = wt_op(OField, 3, rhist, next, flags);
     a[ka++] = wt_op(OInt, 2, r[3], hl_edit_int(e, ~256));
     a[ka++] = wt_op(OAnd, 3, rhist, rhist, r[3]);
-    a[ka++] = wt_op(OSetField, 3, 31, f->ops[120].a[2], rhist);
-    a[ka++] = wt_op(OJAlways, 1, 124);
-    hl_fun_insert(f, 97, a, ka);
+    a[ka++] = wt_op(OSetField, 3, next, flags, rhist);
+    a[ka++] = wt_op(OJAlways, 1, done);
+    hl_fun_insert(f, history, a, ka);
 
-    // Velocity only while the frame has it, else null; here 97 is the main part.
+    // Before it, the velocity buffer while the frame has one, else none; in this part `history` is the main part.
     HlOp v[24];
     int kv = 0;
     v[kv++] = wt_op(ONull, 1, r[2]);
     v[kv++] = wt_op(OInt, 2, r[3], slot[DLSS_VELOCITY]);
     v[kv++] = wt_op(OCall2, 4, r[4], n->f_set, r[3], r[2]);
-    v[kv++] = wt_op(OField, 3, ron, 3, l.f_cv);
-    v[kv++] = wt_op(OJFalse, 2, ron, 97);
+    v[kv++] = wt_op(OField, 3, ron, ctx, l.f_cv);
+    v[kv++] = wt_op(OJFalse, 2, ron, history);
     v[kv++] = wt_op(OField, 3, rtextures, rpbr, l.f_textures);
-    v[kv++] = wt_op(OJNull, 2, rtextures, 97);
+    v[kv++] = wt_op(OJNull, 2, rtextures, history);
     v[kv++] = wt_op(OField, 3, rtex, rtextures, l.f_velocity);
-    kv = pass_texture(v, kv, rtex, slot[DLSS_VELOCITY], r, l.f_t, l.f_res, n->f_set, 97);
-    hl_fun_insert(f, 97, v, kv);
+    kv = pass_texture(v, kv, rtex, slot[DLSS_VELOCITY], r, l.f_t, l.f_res, n->f_set, history);
+    hl_fun_insert(f, history, v, kv);
 
-    // Before both: DLSS on, the pre-tonemap TAA, a pbr renderer; else the game's TAA (op 97, now at 97 + kv + ka).
-    int fallback = 97 + kv + ka;
+    int fallback = history + kv + ka;
     HlOp p[] = {
         wt_op(OCall0, 2, ron, n->f_on),
         wt_op(OJFalse, 2, ron, fallback),
         wt_op(OGetGlobal, 2, rstep, g_before),
-        wt_op(OJNotEq, 3, 2, rstep, fallback),
+        wt_op(OJNotEq, 3, step, rstep, fallback),
         wt_op(OGetGlobal, 2, rclass, g_pbr),
-        wt_op(OMov, 2, r[2], 1),
+        wt_op(OMov, 2, r[2], renderer),
         wt_op(OCall2, 4, ron, n->check, rclass, r[2]),
         wt_op(OJFalse, 2, ron, fallback),
-        wt_op(OUnsafeCast, 2, rpbr, 1),
+        wt_op(OUnsafeCast, 2, rpbr, renderer),
     };
-    hl_fun_insert(f, 97, p, sizeof p / sizeof p[0]);
+    hl_fun_insert(f, history, p, sizeof p / sizeof p[0]);
     int result = hl_edit_replace(e, function, f);
     hl_fun_free(f);
     return result;
 }
 
-// Ops 51-52: skip render() when computing statics; op 56: resetTarget. Size and bias set before 52 unless computing statics, reset at 56.
+// h3d.scene.Renderer.process: "if (ctx.computingStatic) ... else this.render()" (line 2: the test; 3: render).
+static const WtPat statics[] = {
+    {OField, "computingStatic", "SC"},
+    {OJFalse, NULL, "S"},
+    {OCallThis, "render", "_", 1},
+};
+
+// The scene DLSS runs for gets its size and LOD bias before render; a scene still at that size after it goes back.
 static int process(HlCode *c, HlEdit *e, int function, const Natives *n) {
     HlFun *f = hl_fun_decode(c, function);
     int tctx, tengine, tx, ti32 = hl_find_type(c, HI32, NULL), tpbr = hl_find_type(c, HOBJ, "h3d.scene.pbr.Renderer");
-    int ok = f && wt_expect(c, f, 51, OField, NULL) && f->ops[51].a[0] == 3 && wt_expect(c, f, 52, OJFalse, NULL) &&
-             f->ops[52].a[0] == 3 && wt_expect(c, f, 56, OCall1, "h3d.scene.Renderer.resetTarget") && tpbr >= 0;
-    int f_ctx = ok ? field_of(c, f->regs[0], "ctx", &tctx) : -1;
+    WtFound m;
+    if (!f || wt_match(c, f, statics, 3, &m, "Renderer.process: computing statics or render")) {
+        hl_fun_free(f);
+        return -1;
+    }
+    int test = m.at[1], after = m.at[2] + 1, computing = WT_REG(m, 'S');
+    int f_ctx = tpbr >= 0 ? field_of(c, f->regs[0], "ctx", &tctx) : -1;
     int f_engine = f_ctx >= 0 ? field_of(c, tctx, "engine", &tengine) : -1;
-    int f_static = f_ctx >= 0 ? field_of(c, tctx, "computingStatic", &tx) : -1;
     int f_res_w = f_ctx >= 0 ? field_of(c, tctx, "renderResolutionWidth", &tx) : -1;
     int f_res_h = f_ctx >= 0 ? field_of(c, tctx, "renderResolutionHeight", &tx) : -1;
     int f_width = f_engine >= 0 ? field_of(c, tengine, "width", &tx) : -1;
     int f_height = f_engine >= 0 ? field_of(c, tengine, "height", &tx) : -1;
-    if (!ok || f_height < 0 || f_width < 0 || f_res_w < 0 || f_res_h < 0 || f->ops[51].a[2] != f_static ||
-        tx != ti32) {
-        wt_log("  Renderer.process: ops 51-56 are not \"if (ctx.computingStatic) ... else render(); resetTarget()\"");
+    // computingStatic's test jumps to render, and resetTarget follows it.
+    if (f_height < 0 || f_width < 0 || f_res_w < 0 || f_res_h < 0 || tx != ti32 || f->regs[WT_REG(m, 'C')] != tctx ||
+        *hl_jump_target(&f->ops[test], 0) != m.at[2] ||
+        !wt_expect(c, f, after, OCall1, "h3d.scene.Renderer.resetTarget")) {
+        wt_log("  Renderer.process: not \"if (ctx.computingStatic) ... else render(); resetTarget()\"");
         hl_fun_free(f);
         return -1;
     }
@@ -551,7 +860,7 @@ static int process(HlCode *c, HlEdit *e, int function, const Natives *n) {
         wt_op(OCall3, 5, rvoid, n->set_res, rpbr, rw, rh),
     };
     int nback = sizeof back / sizeof back[0];
-    hl_fun_insert(f, 56, back, nback);
+    hl_fun_insert(f, after, back, nback);
     HlOp clear[] = {
         wt_op(OInt, 2, rmask, hl_edit_int(e, 0)),
         wt_op(OSetGlobal, 2, n->g_bias, rmask),
@@ -560,17 +869,17 @@ static int process(HlCode *c, HlEdit *e, int function, const Natives *n) {
         wt_op(OField, 3, rw, reng, f_width),
         wt_op(OField, 3, rh, reng, f_height),
         wt_op(OField, 3, rres, rctx, f_res_w),
-        wt_op(OJNotEq, 3, rres, rw, 56),
+        wt_op(OJNotEq, 3, rres, rw, after),
         wt_op(OField, 3, rres, rctx, f_res_h),
-        wt_op(OJEq, 3, rres, rh, 56 + nback),
+        wt_op(OJEq, 3, rres, rh, after + nback),
     };
-    hl_fun_insert(f, 56, clear, sizeof clear / sizeof clear[0]);
+    hl_fun_insert(f, after, clear, sizeof clear / sizeof clear[0]);
     HlOp size[] = {
-        wt_op(OJTrue, 2, 3, 52),
+        wt_op(OJTrue, 2, computing, test),
         wt_op(OField, 3, rctx, 0, f_ctx),
-        wt_op(OJNull, 2, rctx, 52),
+        wt_op(OJNull, 2, rctx, test),
         wt_op(OField, 3, reng, rctx, f_engine),
-        wt_op(OJNull, 2, reng, 52),
+        wt_op(OJNull, 2, reng, test),
         wt_op(OField, 3, rw, reng, f_width),
         wt_op(OField, 3, rh, reng, f_height),
         wt_op(OInt, 2, rsixteen, hl_edit_int(e, 16)),
@@ -578,7 +887,7 @@ static int process(HlCode *c, HlEdit *e, int function, const Natives *n) {
         wt_op(OOr, 3, rpacked, rpacked, rh),
         wt_op(OMov, 2, rdyn, 0),
         wt_op(OCall2, 4, rok, n->f_frame, rdyn, rpacked),
-        wt_op(OJFalse, 2, rok, 52),
+        wt_op(OJFalse, 2, rok, test),
         wt_op(OCall1, 3, rpacked, n->f_render_size, rdyn),
         wt_op(OUShr, 3, rw, rpacked, rsixteen),
         wt_op(OInt, 2, rmask, hl_edit_int(e, 0xffff)),
@@ -588,48 +897,66 @@ static int process(HlCode *c, HlEdit *e, int function, const Natives *n) {
         wt_op(OCall1, 3, rpacked, n->f_bias_key, rdyn),
         wt_op(OSetGlobal, 2, n->g_bias, rpacked),
     };
-    hl_fun_insert(f, 52, size, sizeof size / sizeof size[0]);
+    hl_fun_insert(f, test, size, sizeof size / sizeof size[0]);
     int r = hl_edit_replace(e, function, f);
     hl_fun_free(f);
     return r;
 }
 
-// Ops 246-248: sampler key = texture bits without 17-20; ORing the bias bits in caches biased samplers apart.
-// Op 316: a new sampler's mipLodBias, which gets (1 - code) / 4 added.
+// DirectXDriver.uploadBuffers: the sampler key Q, texture bits without 17-20, and a new sampler's LOD bias.
+static const WtPat sampler[] = {
+    {OField, "bits", "KT"},
+    {OInt, "-1966081", "M"},
+    {OAnd, NULL, "QKM"},
+    {OJEq, NULL, "Q_", 1},
+    {OCall2, "haxe.ds.IntMap.get", "__Q", 1},
+    {OCall1, "h3d.mat.Texture.get_lodBias", "BT", 1},
+    {OToSFloat, NULL, "FB"},
+    {OSetField, "mipLodBias", "_F"},
+    {OCall3, "haxe.ds.IntMap.set", "__Q_", 1},
+    {OSetMem, NULL, "__Q", 1},
+};
+
+// The bias bits in the key cache biased samplers apart; a new sampler's mipLodBias gets (1 - code) / 4 added.
 static int lod_bias(HlCode *c, HlEdit *e, int function, const Natives *n) {
     HlFun *f = hl_fun_decode(c, function);
-    int ok = f && wt_expect(c, f, 246, OField, NULL) && f->ops[246].a[0] == 39 && wt_expect(c, f, 247, OInt, NULL) &&
-             f->ops[247].a[1] == hl_find_int(c, (int)0xFFE1FFFF) && wt_expect(c, f, 248, OAnd, NULL) &&
-             f->ops[248].a[0] == 39 && f->ops[248].a[1] == 39 && f->ops[248].a[2] == f->ops[247].a[0] &&
-             wt_expect(c, f, 316, OCall1, "h3d.mat.Texture.get_lodBias") && f->ops[316].a[0] == 41 &&
-             wt_expect(c, f, 317, OToSFloat, NULL) && f->ops[317].a[1] == 41 && f->regs[41] == hl_find_type(c, HF64, NULL);
-    if (!ok) {
-        wt_log("  DirectXDriver.uploadBuffers: ops 246-248 or 316-317 are not the sampler key and LOD bias");
+    int ti32 = hl_find_type(c, HI32, NULL), tf64 = hl_find_type(c, HF64, NULL);
+    WtFound m;
+    if (!f || wt_match(c, f, sampler, 10, &m, "DirectXDriver.uploadBuffers: the sampler key and LOD bias")) {
         hl_fun_free(f);
         return -1;
     }
-    int ti32 = hl_find_type(c, HI32, NULL), tf64 = hl_find_type(c, HF64, NULL);
+    int key = WT_REG(m, 'Q'), lod = WT_REG(m, 'B'), convert = m.at[6];
+    // The bias is read from the key where the LOD bias is converted.
+    if (f->regs[lod] != tf64 || !wt_holds(f, m.at[2], convert, key)) {
+        wt_log("  DirectXDriver.uploadBuffers: the LOD bias is not an f64, or the key changes before it");
+        hl_fun_free(f);
+        return -1;
+    }
     int rcode = add_reg(f, ti32), rconst = add_reg(f, ti32), rbias = add_reg(f, tf64), rquarter = add_reg(f, tf64);
+    int rlod = add_reg(f, tf64);
     HlOp bias[] = {
+        wt_op(OMov, 2, rlod, lod),
         wt_op(OInt, 2, rconst, hl_edit_int(e, 17)),
-        wt_op(OUShr, 3, rcode, 39, rconst),
+        wt_op(OUShr, 3, rcode, key, rconst),
         wt_op(OInt, 2, rconst, hl_edit_int(e, 15)),
         wt_op(OAnd, 3, rcode, rcode, rconst),
         wt_op(OInt, 2, rconst, hl_edit_int(e, 0)),
-        wt_op(OJEq, 3, rcode, rconst, 317),
+        wt_op(OJEq, 3, rcode, rconst, convert),
         wt_op(OInt, 2, rconst, hl_edit_int(e, 1)),
         wt_op(OSub, 3, rcode, rconst, rcode),
         wt_op(OToSFloat, 2, rbias, rcode),
         wt_op(OFloat, 2, rquarter, hl_edit_float(e, 0.25)),
         wt_op(OMul, 3, rbias, rbias, rquarter),
-        wt_op(OAdd, 3, 41, 41, rbias),
+        wt_op(OAdd, 3, rlod, rlod, rbias),
     };
-    hl_fun_insert(f, 317, bias, sizeof bias / sizeof bias[0]);
-    HlOp key[] = {
+    hl_fun_insert(f, convert, bias, sizeof bias / sizeof bias[0]);
+    f->ops[convert + sizeof bias / sizeof bias[0]].a[1] = rlod; // the sampler's bias, the texture's left as it is
+    HlOp mix[] = {
         wt_op(OGetGlobal, 2, rcode, n->g_bias),
-        wt_op(OOr, 3, 39, 39, rcode),
+        wt_op(OOr, 3, key, key, rcode),
     };
-    hl_fun_insert(f, 249, key, 2);
+    hl_fun_insert(f, m.at[2] + 1, mix, 2);
     int r = hl_edit_replace(e, function, f);
     hl_fun_free(f);
     return r;
@@ -665,15 +992,13 @@ static int apply(HlCode *c, HlEdit *e, const int *fn) {
         wt_log("  no function types for the natives, or h3d.MatrixImpl is not laid out as expected");
         return -1;
     }
-    const HlType *set_res = &c->types[c->functions[fn[T_SET_RES]].type];
-    const HlType *globals = &c->types[c->functions[fn[T_GLOBALS]].type];
+    if (!relied_on(c, fn)) return -1;
     const HlType *filter = &c->types[c->functions[fn[T_FILTER]].type];
     const HlType *target = &c->types[c->functions[fn[T_SET_TARGET]].type];
-    int tpbr = hl_find_type(c, HOBJ, "h3d.scene.pbr.Renderer"), ttex = hl_find_type(c, HOBJ, "h3d.mat.Texture");
-    if (set_res->nargs != 3 || set_res->args[0] != tpbr || set_res->args[1] != ti32 || set_res->args[2] != ti32 ||
-        globals->nargs != 1 || globals->args[0] != tpbr || filter->nargs != 2 || filter->args[0] != ttex ||
-        filter->ret != filter->args[1] || target->nargs != 3 || target->args[1] != ttex) {
-        wt_log("  setRenderResolution, initGlobals, Texture.set_filter or Renderer.setTarget have other types");
+    int ttex = hl_find_type(c, HOBJ, "h3d.mat.Texture");
+    if (filter->nargs != 2 || filter->args[0] != ttex || filter->ret != filter->args[1] || target->nargs != 3 ||
+        target->args[1] != ttex) {
+        wt_log("  Texture.set_filter or Renderer.setTarget have other types");
         return -1;
     }
     Natives n = {
@@ -700,12 +1025,15 @@ static int apply(HlCode *c, HlEdit *e, const int *fn) {
         c->functions[fn[T_ALLOC]].type,
         c->functions[fn[T_SET_TARGET]].type,
     };
-    if (effects(c, e, fn[T_SETAA], &n) || effects(c, e, fn[T_INITMODE], &n) || start(c, e, fn[T_TF_START], &n) ||
-        end(c, e, fn[T_TF_END], &n) || live(c, e, fn[T_CTX_START], wt_findex(c, fn[T_SETAA]), &n) ||
-        process(c, e, fn[T_PROCESS], &n) || lod_bias(c, e, fn[T_UPLOAD], &n))
+    if (effects(c, e, fn[T_SETAA], &n, OCall2, "gfx.$GraphicsControl.toggleEffect") ||
+        effects(c, e, fn[T_INITMODE], &n, OCall3, "gfx.$GraphicsControl.toggleEffectMode") ||
+        start(c, e, fn[T_TF_START], &n) || end(c, e, fn[T_TF_END], &n) ||
+        live(c, e, fn[T_CTX_START], wt_findex(c, fn[T_SETAA]), &n) || process(c, e, fn[T_PROCESS], &n) ||
+        lod_bias(c, e, fn[T_UPLOAD], &n))
         return -1;
     int add_type = c->functions[fn[T_ADD]].type;
-    if (c->functions[fn[T_ADD_SELF]].type != add_type || c->types[c->functions[fn[T_ADD_AT]].type].nargs != 3 ||
+    if (!wt_signature(c, fn[T_ADD], "(h3d.mat.Pass,hxsl.Shader)->hxsl.Shader") ||
+        c->functions[fn[T_ADD_SELF]].type != add_type || c->types[c->functions[fn[T_ADD_AT]].type].nargs != 3 ||
         c->types[c->functions[fn[T_ADD_AT]].type].args[1] != c->types[add_type].args[1]) {
         wt_log("  Pass.addShader, addSelfShader and addShaderAtIndex do not take (pass, shader)");
         return -1;
